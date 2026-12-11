@@ -1,0 +1,86 @@
+# Intégration continue : analyses et tests uniquement. AUCUN déploiement.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: ci_superuser_pw
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 20
+    env:
+      DJANGO_SECRET_KEY: ci-secret-key-not-used-anywhere-else-0123456789
+      NEXORA_DB_HOST: localhost
+      NEXORA_DB_APP_USER: nexora_app
+      NEXORA_DB_APP_PASSWORD: ci_app_pw
+      NEXORA_DB_MIGRATE_USER: nexora_migrate
+      NEXORA_DB_MIGRATE_PASSWORD: ci_migrate_pw
+      NEXORA_DB_PLATFORM_USER: nexora_platform
+      NEXORA_DB_PLATFORM_PASSWORD: ci_platform_pw
+      NEXORA_DB_AUDITOR_USER: nexora_auditor
+      NEXORA_DB_AUDITOR_PASSWORD: ci_auditor_pw
+      NEXORA_TEST_SUPERUSER_PASSWORD: ci_superuser_pw
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Outils PostgreSQL et PgBouncer
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client pgbouncer
+      - name: Rôles PostgreSQL
+        env:
+          PGPASSWORD: ci_superuser_pw
+          NEXORA_PGHOST: localhost
+          NEXORA_SQL_DIR: infra/db/sql
+          NEXORA_DATABASES: nexora
+          NEXORA_MIGRATE_PASSWORD: ci_migrate_pw
+          NEXORA_APP_PASSWORD: ci_app_pw
+          NEXORA_PLATFORM_PASSWORD: ci_platform_pw
+          NEXORA_AUDITOR_PASSWORD: ci_auditor_pw
+        run: bash infra/db/init/10-nexora-setup.sh
+      - name: Dépendances (verrouillées, avec empreintes)
+        working-directory: backend
+        run: |
+          pip install --require-hashes -r requirements.txt
+          pip install -r requirements-dev.txt
+      - name: Analyse du code
+        working-directory: backend
+        run: ruff check . && ruff format --check .
+      - name: Audit des dépendances
+        working-directory: backend
+        run: pip install pip-audit && pip-audit -r requirements.txt
+      - name: Migrations à jour
+        working-directory: backend
+        run: python manage.py makemigrations --check --dry-run
+      - name: Tests (séries 1 à 8, 10, 11)
+        working-directory: backend
+        run: pytest -q
+
+  frontend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high

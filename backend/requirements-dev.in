@@ -1,0 +1,10 @@
+# Outils de test et de qualité (jamais installés en production).
+-c requirements.txt
+pytest==9.2.0
+pytest-django==4.14.0
+hypothesis==6.170.40
+factory-boy==3.3.3
+time-machine
+moto[s3]
+ruff
+pip-tools
