@@ -17,7 +17,10 @@ class Command(BaseCommand):
         parts = [line.strip() for line in sys.stdin if line.strip()]
         if len(parts) < 2:
             raise CommandError("Au moins 2 parts sont nécessaires.")
-        key = K.key_from_seed(K.shamir_combine(parts[:2]))
+        try:
+            key = K.key_from_seed(K.shamir_combine(parts[:2]))
+        except ValueError as exc:
+            raise CommandError(f"Parts refusées : {exc}") from exc
         registry = K.KeyRegistry(settings.NEXORA_AUDIT["KEY_REGISTRY_FILE"])
         entry = registry.get(kid)
         if entry is None or entry["public_key"] != K.public_b64(key):

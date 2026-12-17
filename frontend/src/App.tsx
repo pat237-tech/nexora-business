@@ -130,18 +130,46 @@ function Register({ go }: { go: (s: Screen) => void }) {
   );
 }
 
+// Demandes de configuration TOTP, par jeton d'étape. Le mode strict de React rejoue les effets en développement :
+// un simple useRef ne suffit pas (le composant est réinstancié). La promesse, elle, est partagée : une seule
+// requête part pour un même jeton. Une demande en échec est retirée pour pouvoir être refaite.
+const setupRequests = new Map<string, Promise<{ qr_svg: string; secret: string }>>();
+function requestSetup(token: string): Promise<{ qr_svg: string; secret: string }> {
+  let pending = setupRequests.get(token);
+  if (!pending) {
+    pending = api<{ qr_svg: string; secret: string }>("POST", "/auth/totp/setup", { mfa_token: token });
+    setupRequests.set(token, pending);
+    pending.catch(() => setupRequests.delete(token));
+  }
+  return pending;
+}
+
 function MfaSetup({ token, onDone }: { token: string; onDone: (r: TokenResponse) => void }) {
   const { t } = useTranslation();
   const [setup, setSetup] = useState<{ qr_svg: string; secret: string } | null>(null);
   const [code, setCode] = useState("");
+  // Réponse après confirmation : elle contient les codes de secours, affichés une seule fois.
+  const [result, setResult] = useState<(TokenResponse & { recovery_codes?: string[] }) | null>(null);
   const { busy, error, run } = useSubmit();
+  // Les erreurs restent affichées par useSubmit (aucune n'est masquée).
   useEffect(() => {
-    void run(async () => setSetup(await api("POST", "/auth/totp/setup", { mfa_token: token })));
+    void run(async () => setSetup(await requestSetup(token)));
   }, [token, run]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    void run(async () => onDone(await api<TokenResponse>("POST", "/auth/totp/confirm", { mfa_token: token, code })));
+    void run(async () => setResult(await api<TokenResponse & { recovery_codes?: string[] }>("POST", "/auth/totp/confirm", { mfa_token: token, code })));
   };
+  if (result?.recovery_codes) {
+    return (
+      <Card title={t("mfa.recoveryTitle")}>
+        <p>{t("mfa.recoveryText")}</p>
+        <ul className="recovery" aria-label={t("mfa.recoveryTitle")}>
+          {result.recovery_codes.map((c) => <li key={c}><code>{c}</code></li>)}
+        </ul>
+        <button onClick={() => onDone(result)}>{t("mfa.recoveryDone")}</button>
+      </Card>
+    );
+  }
   return (
     <Card title={t("mfa.setupTitle")}>
       <p>{t("mfa.setupText")}</p>
@@ -173,7 +201,7 @@ function MfaVerify({ token, onDone }: { token: string; onDone: (r: TokenResponse
     <Card title={t("mfa.verifyTitle")}>
       <p>{t("mfa.verifyText")}</p>
       <form onSubmit={submit}>
-        <Field label={t("mfa.code")} value={code} onChange={setCode} inputMode="numeric" autoComplete="one-time-code" />
+        <Field label={t("mfa.code")} value={code} onChange={setCode} inputMode="text" autoComplete="one-time-code" help={t("mfa.verifyHelp")} />
         <ErrorBox message={error} />
         <button disabled={busy}>{t("mfa.submit")}</button>
       </form>

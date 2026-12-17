@@ -182,27 +182,50 @@ def verify_scope(store, registry: K.KeyRegistry, scope: str, report: Report) -> 
 
     # 2. Points de contrôle signés, stockés hors de la base.
     covered_to, prev_digest, prev_doc = 0, None, None
+    chain_readable = True
+    # Point de contrôle supprimé (marqueur de suppression) : il disparaît de la liste, il faut le signaler ici.
+    for key in store.deleted_keys(_prefix(scope)):
+        report.add(scope, "checkpoint_deleted", f"{key} : supprimé (marqueur de suppression)", None, None)
     for key in store.list(_prefix(scope)):
+        if store.version_count(key) > 1:
+            # Un point de contrôle écrit une seule fois ne doit avoir qu'une version. Plusieurs versions =
+            # réécriture (même si la nouvelle version est valide), à signaler.
+            report.add(scope, "checkpoint_overwritten", f"{key} : {store.version_count(key)} versions", None, None)
         raw = store.get(key)
-        cp = _parse(raw)
-        doc, sig = cp["doc"], cp["sig"]
-        signed_at = dt.datetime.fromisoformat(doc["created_at"])
+        try:
+            cp = _parse(raw)
+            doc, sig = cp["doc"], cp["sig"]
+            signed_at = dt.datetime.fromisoformat(doc["created_at"])
+            from_seq, to_seq = int(doc["from_seq"]), int(doc["to_seq"])
+            if not isinstance(doc["entries"], list):
+                raise TypeError("entries")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            report.add(scope, "checkpoint_unreadable", f"{key} : contenu illisible ou incomplet", None, None)
+            chain_readable = False  # sans ce point, la couverture suivante n'est plus fiable
+            break
         written_at = store.written_at(key)
-        keyinfo, why = _key_valid_for(registry, doc["kid"], signed_at, written_at)
+        if key != _key(scope, to_seq):
+            report.add(scope, "checkpoint_name_mismatch", f"{key} : nom différent de la plage signée", from_seq, to_seq)
+        if doc.get("scope") != scope:
+            report.add(scope, "checkpoint_scope_mismatch", f"{key} : signé pour une autre portée", from_seq, to_seq)
+        keyinfo, why = _key_valid_for(registry, doc.get("kid", ""), signed_at, written_at)
         if keyinfo is None:
-            report.add(scope, "checkpoint_key_invalid", f"{key} : {why}", doc.get("from_seq"), doc.get("to_seq"))
+            report.add(scope, "checkpoint_key_invalid", f"{key} : {why}", from_seq, to_seq)
         elif not K.verify(keyinfo["public_key"], canonical_json(doc).encode("utf-8"), sig):
-            report.add(scope, "checkpoint_signature_invalid", key, doc.get("from_seq"), doc.get("to_seq"))
+            report.add(scope, "checkpoint_signature_invalid", key, from_seq, to_seq)
         if doc.get("prev_checkpoint_sha256") != prev_digest:
-            report.add(scope, "checkpoint_chain_broken", key, doc["from_seq"], doc["to_seq"])
-        if doc["from_seq"] != covered_to + 1:
-            report.add(scope, "checkpoint_gap", key, covered_to + 1, doc["from_seq"] - 1)
-        if prev_doc and doc["kid"] != prev_doc["kid"] and doc.get("transition_from_kid") != prev_doc["kid"]:
-            report.add(scope, "key_transition_undeclared", key, doc["from_seq"], doc["to_seq"])
-        if merkle_root([e["hash"] for e in doc["entries"]]) != doc["merkle_root"]:
-            report.add(scope, "checkpoint_merkle_mismatch", key, doc["from_seq"], doc["to_seq"])
+            report.add(scope, "checkpoint_chain_broken", key, from_seq, to_seq)
+        if from_seq != covered_to + 1:
+            report.add(scope, "checkpoint_gap", key, covered_to + 1, from_seq - 1)
+        if prev_doc and doc.get("kid") != prev_doc.get("kid") and doc.get("transition_from_kid") != prev_doc.get("kid"):
+            report.add(scope, "key_transition_undeclared", key, from_seq, to_seq)
+        seqs = [ce.get("seq") for ce in doc["entries"]]
+        if seqs != list(range(from_seq, to_seq + 1)):
+            report.add(scope, "checkpoint_range_invalid", f"{key} : plage et entrées incohérentes", from_seq, to_seq)
+        if merkle_root([ce.get("hash", "") for ce in doc["entries"]]) != doc.get("merkle_root"):
+            report.add(scope, "checkpoint_merkle_mismatch", key, from_seq, to_seq)
         mismatched = [
-            ce["seq"] for ce in doc["entries"] if ce["seq"] not in by_seq or _public_entry(by_seq[ce["seq"]]) != ce
+            ce["seq"] for ce in doc["entries"] if ce.get("seq") not in by_seq or _public_entry(by_seq[ce["seq"]]) != ce
         ]
         if mismatched:
             report.add(
@@ -212,8 +235,8 @@ def verify_scope(store, registry: K.KeyRegistry, scope: str, report: Report) -> 
                 min(mismatched),
                 max(mismatched),
             )
-        covered_to, prev_digest, prev_doc = doc["to_seq"], hashlib.sha256(raw).hexdigest(), doc
-    if covered_to > last_seq:
+        covered_to, prev_digest, prev_doc = to_seq, hashlib.sha256(raw).hexdigest(), doc
+    if chain_readable and covered_to > last_seq:
         report.add(scope, "entries_missing", "des entrées signées n'existent plus en base", last_seq + 1, covered_to)
     report.scopes[scope] = {
         "entries": last_seq,

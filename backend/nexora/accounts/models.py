@@ -31,8 +31,9 @@ class User(AbstractBaseUser):
     full_name = models.CharField("nom complet", max_length=200)
     is_active = models.BooleanField(default=True)
     is_platform_admin = models.BooleanField(default=False)
-    failed_login_count = models.PositiveIntegerField(default=0)
-    locked_until = models.DateTimeField(null=True, blank=True)
+    failed_login_count = models.PositiveIntegerField(default=0)  # statistique : échecs de mot de passe, tous réseaux
+    mfa_failed_count = models.PositiveIntegerField(default=0)
+    mfa_locked_until = models.DateTimeField(null=True, blank=True)
     password_changed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -63,9 +64,26 @@ class User(AbstractBaseUser):
     def has_module_perms(self, app_label):
         return False
 
-    def is_locked(self, now=None) -> bool:
+    def mfa_is_locked(self, now=None) -> bool:
         now = now or timezone.now()
-        return self.locked_until is not None and self.locked_until > now
+        return self.mfa_locked_until is not None and self.mfa_locked_until > now
+
+
+class RecoveryCode(models.Model):
+    """Code de secours à usage unique pour la double authentification. Stocké haché (SHA-256)."""
+
+    id = models.BigAutoField(primary_key=True)
+    user = models.ForeignKey(User, on_delete=models.PROTECT, related_name="recovery_codes")
+    code_hash = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+    used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "mfa_recovery_code"
+        indexes = [models.Index(fields=["user", "used_at"], name="mfa_recovery_user_idx")]
+
+    def __str__(self):
+        return f"Code de secours {self.pk} ({'utilisé' if self.used_at else 'disponible'})"
 
 
 class Role(models.TextChoices):

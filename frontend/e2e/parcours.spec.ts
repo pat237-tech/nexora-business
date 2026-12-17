@@ -20,7 +20,7 @@ function totp(secret: string, offset = 0): string {
   return code.padStart(6, "0");
 }
 
-test("inscription, double authentification, accueil, déconnexion, reconnexion", async ({ page }) => {
+test("inscription, double authentification, codes de secours, reconnexion", async ({ page }) => {
   const email = `e2e-${Date.now()}@exemple.cm`;
   const password = "Parcours-solide-2026";
   await page.goto("/");
@@ -35,15 +35,39 @@ test("inscription, double authentification, accueil, déconnexion, reconnexion",
   const secret = (await page.locator(".secret code").innerText()).trim();
   await page.getByLabel("Code à 6 chiffres").fill(totp(secret));
   await page.getByRole("button", { name: "Valider" }).click();
+
+  // Les codes de secours sont affichés une seule fois, avant l'accueil.
+  await expect(page.locator("ul.recovery code")).toHaveCount(10);
+  const recoveryCodes = await page.locator("ul.recovery code").allInnerTexts();
+  await page.getByRole("button", { name: "J'ai conservé mes codes, continuer" }).click();
+
   await expect(page.getByText("Boutique Parcours")).toBeVisible();
   await expect(page.getByText("Akwa")).toBeVisible();
   await expect(page.getByText("tenant.created")).toBeVisible();
 
+  // Reconnexion avec le code de l'application (code suivant : anti-rejeu).
   await page.getByRole("button", { name: "Se déconnecter" }).click();
   await page.getByLabel("Adresse e-mail").fill(email);
   await page.getByLabel("Mot de passe").fill(password);
   await page.getByRole("button", { name: "Se connecter" }).click();
-  await page.getByLabel("Code à 6 chiffres").fill(totp(secret, 1)); // code suivant : anti-rejeu
+  await page.getByLabel("Code à 6 chiffres").fill(totp(secret, 1));
   await page.getByRole("button", { name: "Valider" }).click();
   await expect(page.getByText("Bienvenue, Testeur Parcours")).toBeVisible();
+
+  // Reconnexion de secours : un code de secours remplace le code de l'application, puis il est refusé.
+  await page.getByRole("button", { name: "Se déconnecter" }).click();
+  await page.getByLabel("Adresse e-mail").fill(email);
+  await page.getByLabel("Mot de passe").fill(password);
+  await page.getByRole("button", { name: "Se connecter" }).click();
+  await page.getByLabel("Code à 6 chiffres").fill(recoveryCodes[0]);
+  await page.getByRole("button", { name: "Valider" }).click();
+  await expect(page.getByText("Bienvenue, Testeur Parcours")).toBeVisible();
+  await page.getByRole("button", { name: "Se déconnecter" }).click();
+  await page.getByLabel("Adresse e-mail").fill(email);
+  await page.getByLabel("Mot de passe").fill(password);
+  await page.getByRole("button", { name: "Se connecter" }).click();
+  await page.getByLabel("Code à 6 chiffres").fill(recoveryCodes[0]);
+  await page.getByRole("button", { name: "Valider" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText("Bienvenue, Testeur Parcours")).toHaveCount(0);
 });

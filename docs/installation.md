@@ -1,99 +1,201 @@
-# Installation sur votre ordinateur
+# Installation sur votre ordinateur (Windows 11)
 
-Tout fonctionne en local, gratuitement, avec Docker Desktop. Aucun hébergement n'est nécessaire.
+Tout fonctionne en local avec Docker Desktop. Aucun service payant, aucun hébergement, aucune donnée réelle.
 
-## 1. Prérequis (une seule fois)
+## 0. Prérequis
 
-1. Installer **Docker Desktop** (gratuit pour un usage personnel ou une petite entreprise) depuis docker.com,
-   puis le démarrer. Sous Windows, accepter l'activation de WSL 2 si elle est proposée.
-2. Disposer d'au moins 8 Go de mémoire et 10 Go d'espace disque libre.
-3. Installer une application d'authentification sur votre téléphone (Google Authenticator,
-   Microsoft Authenticator ou Aegis) : elle sert à la double authentification.
+| Élément | Comment le vérifier | Remarque |
+| --- | --- | --- |
+| Windows 11 avec virtualisation activée | Gestionnaire des tâches > Performance > Virtualisation : « Activée » | Nécessaire à WSL 2 |
+| WSL 2 | `wsl --status` | Installation demandant les droits administrateur |
+| Docker Desktop | `docker version` | Installation demandant les droits administrateur ; démarrer Docker Desktop avant la suite |
+| 8 Go de mémoire, 10 Go libres | | |
+| Application d'authentification sur le téléphone | Google Authenticator, Microsoft Authenticator ou Aegis | Pour la double authentification |
+| Node.js 22 (facultatif) | `node --version` | Seulement pour le parcours navigateur (étape 9) |
 
-## 2. Préparer le projet
+**Ports utilisés** (tous sur `127.0.0.1`) : 5432 (PostgreSQL), 5173 (application), 8000 (API), 8025 (Mailpit),
+9001 (console MinIO). Vérifier qu'aucun autre logiciel ne les occupe :
 
-Ouvrez PowerShell (ou un terminal) dans le dossier `nexora-business`, puis :
+```powershell
+Get-NetTCPConnection -LocalPort 5432,5173,8000,8025,9001 -State Listen -ErrorAction SilentlyContinue
+```
+
+La commande ne doit rien afficher. Si un port est occupé, arrêtez le logiciel concerné : **ne modifiez pas** le projet
+pour contourner le conflit.
+
+## 1. Préparer le fichier `.env`
+
+Ouvrez PowerShell dans le dossier `nexora-business`, puis :
 
 ```powershell
 Copy-Item .env.example .env
 notepad .env
 ```
 
-Dans le fichier `.env`, remplacez **chaque** `changer-moi` par une valeur différente et longue.
-Pour générer une valeur aléatoire :
+Remplacez **chaque** `changer-moi` par une valeur différente et longue. Pour générer une valeur :
 
 ```powershell
 docker run --rm python:3.13-slim python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-Notez la valeur de `BACKUP_CIPHER_PASS` sur papier ou dans un coffre : sans elle, les sauvegardes
-sont illisibles.
+Notez hors de l'ordinateur la valeur de `BACKUP_CIPHER_PASS` : sans elle, les sauvegardes sont illisibles.
 
-## 3. Lancer le logiciel
-
-```powershell
-docker compose up -d --build
-```
-
-Le premier lancement télécharge les images et prend plusieurs minutes. Ensuite :
-
-| Adresse | Rôle |
-| --- | --- |
-| http://localhost:5173 | **Nexora Business** (l'application) |
-| http://localhost:8025 | Mailpit : boîte e-mail de test (mot de passe oublié, témoin du journal) |
-| http://localhost:9001 | MinIO : stockage verrouillé du site B (console) |
-
-Ouvrez http://localhost:5173, cliquez sur « Créer mon entreprise », puis scannez le QR code avec votre
-application d'authentification.
-
-## 4. Activer la signature du journal des actions (une seule fois)
+Vérifiez le fichier (le script n'affiche aucune valeur) :
 
 ```powershell
-docker compose run --rm auditor python manage.py audit_keygen --kid k2026-12 --split
-docker compose restart auditor
+python scripts/verifier_env.py
 ```
 
-La commande affiche **3 parts de secours**. Conservez-les à 3 endroits distincts (par exemple deux
-personnes de confiance et un coffre). Deux parts suffisent pour reconstituer la clé si elle est perdue.
+Le script doit répondre « Fichier .env vérifié ». Corrigez tout ce qu'il signale avant de continuer.
 
-## 5. Créer un compte d'administration Nexora (facultatif)
+## 2. Démarrer les services de base
 
 ```powershell
-docker compose exec backend python manage.py create_platform_admin --email admin@nexora.cm --full-name "Admin Nexora"
+docker compose -p nexora-business up -d --build db redis mailpit minio
+docker compose -p nexora-business ps
 ```
 
-## 6. Lancer les tests
+Attendez que `db` soit `healthy` (1 à 3 minutes au premier lancement, téléchargement des images).
+
+**MinIO est compilé localement** à partir du tag publié `RELEASE.2025-10-15T17-29-55Z` (commit vérifié pendant la
+construction), car les images officielles ne sont plus publiées. Le premier `--build` prend plusieurs minutes et demande
+de la mémoire : fermez les applications lourdes. Détails et risques : [stockage-audit-minio.md](stockage-audit-minio.md).
+
+## 3. Migrations (service ponctuel)
+
+Le service `migrate` applique les migrations avec le rôle de migration, puis s'arrête. Il ne doit **pas** être
+relancé à chaque démarrage.
 
 ```powershell
-docker compose exec backend pytest -q
+docker compose -p nexora-business up -d migrate
+$cid = docker compose -p nexora-business ps -aq migrate
+docker wait $cid
 ```
 
-Le scénario complet de sauvegarde et de restauration (environ 3 minutes) :
+`docker wait` doit afficher `0`. Si ce n'est pas le cas : `docker compose -p nexora-business logs migrate`.
+
+## 4. Initialiser MinIO (identité de l'auditeur)
 
 ```powershell
-docker compose exec -u postgres db scenario-pitr.sh
+docker compose -p nexora-business up -d minio-init
+$cid = docker compose -p nexora-business ps -aq minio-init
+docker wait $cid
 ```
 
-Le parcours dans le navigateur (facultatif, demande d'installer Node.js 22 sur votre ordinateur) :
+Code de sortie `0` attendu. Ce service crée le bucket verrouillé et l'identité `nexora-auditor` avec des droits
+limités (écriture et lecture des points de contrôle, aucune suppression), puis s'arrête.
+
+## 5. Démarrer l'API et l'application
 
 ```powershell
-cd frontend; npm ci; npx playwright install chromium; npm run e2e
+docker compose -p nexora-business up -d backend frontend
 ```
 
-## 7. Arrêter, redémarrer
+Contrôle :
 
 ```powershell
-docker compose stop        # arrêt, les données sont conservées
-docker compose up -d       # redémarrage
+Invoke-RestMethod http://localhost:8000/api/health
 ```
 
-Ne lancez **jamais** `docker compose down -v` : l'option `-v` efface les données et les sauvegardes.
+Doit afficher `status : ok`. Puis ouvrez http://localhost:5173 (le premier lancement de l'interface installe ses
+dépendances : patientez quelques minutes).
 
-## En cas de problème
+## 6. Activer le journal signé (une seule fois)
 
-| Symptôme | Solution |
-| --- | --- |
-| « port is already allocated » | Un autre logiciel utilise le port 5432, 5173 ou 8000 : arrêtez-le. |
-| Le code à 6 chiffres est refusé | Vérifiez l'heure de votre téléphone (réglage automatique) ; attendez le code suivant. |
-| Erreur dans un script `.sh` sous Windows | Le dossier a été converti en fin de ligne Windows : réinstallez-le depuis l'archive fournie. |
-| Voir ce qui se passe | `docker compose logs -f backend` (ou `db`, `backup`, `auditor`) |
+```powershell
+docker compose -p nexora-business run --rm --no-deps auditor python manage.py audit_keygen --kid k2026-12-r1 --split
+```
+
+**Identifiant `k2026-12-r1`** : n'utilisez pas `k2026-12`, dont les parts ont été affichées pendant la mise au point et
+doivent être considérées comme exposées.
+
+La commande affiche **3 parts de secours**. Notez-les immédiatement, à **trois endroits distincts et hors de cet
+ordinateur** (par exemple deux personnes de confiance et un coffre). Deux parts suffisent pour reconstituer la clé. Elles
+ne sont enregistrées nulle part ailleurs : si vous les perdez, le passé reste vérifiable, mais la signature des nouveaux
+points devra être renouvelée (procédure dans [journal-des-actions.md](journal-des-actions.md)).
+
+**Ne collez jamais ces parts dans une conversation, un ticket, un fichier du projet ou un journal.** L'exécution doit
+être faite dans votre terminal, par la personne qui conserve les parts.
+
+Puis le journaliste démarre et signe ses points (il attend la clé tant qu'elle n'existe pas) :
+
+```powershell
+docker compose -p nexora-business up -d auditor
+```
+
+## 7. Créer votre entreprise de test
+
+Dans l'application : « Créer mon entreprise », puis scannez le QR code avec votre application d'authentification.
+Après la confirmation, **notez les 10 codes de secours** affichés : ils ne seront plus jamais montrés. Ils permettent
+de vous connecter si vous perdez votre téléphone.
+
+Mailpit (http://localhost:8025) reçoit les e-mails de réinitialisation du mot de passe.
+
+## 8. Lancer les tests
+
+Les tests créent et recréent **uniquement** la base `nexora_test`, dans un conteneur éphémère. Ils ne touchent ni à
+la base `nexora` ni aux données de l'application.
+
+```powershell
+docker compose -p nexora-business --profile test run --rm tests pytest -q -rfEs -m "not pgbouncer and not backup"
+```
+
+Attendu : tous les tests réussis, série 17 MinIO incluse (exécutée contre le MinIO de la pile). Les exclusions sont
+explicites : PgBouncer (absent de la pile locale) et sauvegarde (pgBackRest absent du conteneur de test ; la PITR se lance
+à l'étape 10). Tout test `skipped` doit être expliqué dans le compte rendu.
+
+## 9. Parcours navigateur (facultatif, Node.js 22 sur l'ordinateur)
+
+Le parcours s'exécute contre la pile démarrée à l'étape 5 :
+
+```powershell
+cd frontend
+npm ci
+npx playwright install chromium
+npm run e2e
+cd ..
+```
+
+Le parcours crée une entreprise de test, configure la double authentification, se reconnecte, puis se reconnecte
+avec un code de secours.
+
+## 10. Sauvegardes et restauration
+
+```powershell
+docker compose -p nexora-business up -d backup
+docker compose -p nexora-business exec -u postgres db pgbackrest --stanza=nexora info
+```
+
+Le scénario complet de restauration à un instant donné (environ 3 minutes, serveurs PostgreSQL temporaires, aucune base
+de travail touchée). Il s'exécute dans un conteneur jetable, sans réseau, à partir de l'image de sauvegarde :
+
+```powershell
+$script = (Resolve-Path infra\backup\scenario-pitr.sh).Path
+docker run --rm --network none --user postgres --entrypoint bash -e SCENARIO_DIR=/tmp/nexora-scenario `
+  -v "${script}:/scenario.sh:ro" nexora-business-backup /scenario.sh
+```
+
+Le procès-verbal produit à cette exécution est dans `docs/proces-verbaux/2026-12-17-pitr-conteneur-jetable.md`. Le
+conteneur étant supprimé, conservez le journal de sortie si vous voulez garder la trace complète.
+
+## 11. Arrêter sans rien perdre
+
+```powershell
+docker compose -p nexora-business stop
+```
+
+Pour reprendre : `docker compose -p nexora-business start`.
+
+**Ne jamais utiliser** `docker compose down -v`, `docker volume prune` ou `docker system prune` sans avoir vérifié
+la liste des volumes : ces commandes suppriment les données. La réinitialisation complète d'un environnement de test
+est une décision à prendre explicitement, volume par volume, après sauvegarde.
+
+## Dépannage
+
+| Symptôme | Cause probable | Action |
+| --- | --- | --- |
+| `migrate` ne termine pas avec `0` | Base non prête, ou fichier `.env` incorrect | `logs migrate`, puis `verifier_env.py` |
+| Le backend répond « permission denied » sur une table | Migrations non appliquées après une mise à jour | Relancer l'étape 3 |
+| Mots de passe refusés après modification de `.env` | Les rôles PostgreSQL ne sont créés qu'à la première initialisation du volume `pgdata` | Ne pas supprimer le volume : changer le mot de passe d'un rôle avec `ALTER ROLE`, ou demander une procédure dédiée |
+| `auditor` affiche « Clé de signature absente » | Étape 6 non faite | Faire l'étape 6 |
+| Un port est occupé | Autre logiciel | Voir le prérequis « Ports utilisés » |

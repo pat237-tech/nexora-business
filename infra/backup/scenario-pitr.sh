@@ -20,7 +20,39 @@ for v in $(compgen -e | grep '^PGBACKREST_' || true); do unset "$v"; done
 
 BASE="${SCENARIO_DIR:-/tmp/nexora-scenario}"
 ACTIVITY_SECONDS="${ACTIVITY_SECONDS:-120}"
-PGBIN="${PGBIN:-$(pg_config --bindir 2>/dev/null || ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)}"
+
+# ------------------------------------------------------------ garde-fous sur le dossier de travail
+# Le scénario ne supprime que le dossier qu'il a lui-même créé (marqué par .nexora-scenario).
+refuse() { echo "Refus : $*" >&2; exit 2; }
+[[ "$BASE" == /* ]] || refuse "SCENARIO_DIR doit être un chemin absolu ($BASE)."
+[[ "$BASE" =~ ^/[A-Za-z0-9_./-]+$ ]] || refuse "caractères non autorisés dans SCENARIO_DIR ($BASE)."
+case "$BASE" in
+  /|/bin*|/boot*|/dev*|/etc*|/lib*|/proc*|/root*|/sbin*|/sys*|/usr*|/home*|/var|/var/*|/tmp|/tmp/|/tmp/nexora-business*)
+    refuse "dossier réservé au système ou aux données ($BASE)." ;;
+esac
+[[ "$BASE" != *"/lib/postgresql"* && "$BASE" != *"/pgbackrest"* ]] || refuse "dossier de données ou de sauvegarde réel ($BASE)."
+depth=$(awk -F/ '{print NF-1}' <<<"$BASE")
+(( depth >= 2 )) || refuse "profondeur insuffisante pour SCENARIO_DIR ($BASE)."
+if [[ -e "$BASE" && ! -f "$BASE/.nexora-scenario" ]]; then
+  refuse "$BASE existe et n'a pas été créé par ce scénario : rien n'est supprimé."
+fi
+
+# ------------------------------------------------------------ prérequis : échec explicite (code 3)
+# Le scénario ne doit JAMAIS produire un résultat sur une autre version ni sans pgBackRest.
+missing() { echo "PRÉREQUIS ABSENT : $* — scénario NON exécuté (code 3)." >&2; exit 3; }
+command -v pgbackrest >/dev/null 2>&1 || missing "pgbackrest introuvable dans le PATH"
+PGBIN="${PGBIN:-$(pg_config --bindir 2>/dev/null || true)}"
+[[ -n "$PGBIN" && -x "$PGBIN/postgres" ]] || missing "binaires PostgreSQL introuvables (définir PGBIN)"
+PG_MAJOR=$("$PGBIN/postgres" --version | grep -oE '[0-9]+' | head -1)
+[[ "$PG_MAJOR" == "18" ]] || missing "PostgreSQL 18 requis, trouvé la version $PG_MAJOR"
+echo "Prérequis OK : $("$PGBIN/postgres" --version), $(pgbackrest version)"
+
+if [[ -f "$BASE/.nexora-scenario" ]]; then
+  # Dossier précédent du scénario : seul ce dossier peut être effacé.
+  for d in siteA/pg siteB/pg restore1 restore2; do
+    "$PGBIN/pg_ctl" -D "$BASE/$d" stop -m fast >/dev/null 2>&1 || true
+  done
+fi
 P_A=5441; P_B=5442; P_R1=5443; P_R2=5444
 REPORT="$BASE/proces-verbal.md"
 FAIL=0
@@ -39,8 +71,11 @@ stop_all() { for d in siteA/pg siteB/pg restore1 restore2; do "$PGBIN/pg_ctl" -D
 trap stop_all EXIT
 
 stop_all
-rm -rf "$BASE"
+if [[ -f "$BASE/.nexora-scenario" ]]; then
+  rm -rf -- "$BASE"  # dossier créé par un scénario précédent, vérifié plus haut
+fi
 mkdir -p "$BASE"/{siteA,siteB/repo,offline/repo,log,lock,spool}
+touch "$BASE/.nexora-scenario"
 chmod 700 "$BASE"
 
 # Clé de chiffrement des sauvegardes : une copie est conservée hors ligne.
@@ -109,7 +144,7 @@ psql_at $P_A "CREATE TABLE ventes (id bigserial PRIMARY KEY, entreprise text NOT
 psql_at $P_A "INSERT INTO ventes (entreprise, ref) SELECT e, e || '-init-' || g FROM unnest(array['A','B']) e, generate_series(1, 50) g"
 
 "${BR[@]}" stanza-create >/dev/null
-"${BR[@]}" check >/dev/null && ok "Archivage WAL vers les deux dépôts" "pgbackrest check"
+if "${BR[@]}" check >/dev/null 2>&1; then ok "Archivage WAL vers les deux dépôts" "pgbackrest check"; else ko "Archivage WAL vers les deux dépôts" "pgbackrest check en échec"; fi
 
 # ------------------------------------------------- 2. sauvegardes de base
 log "2. Sauvegardes complètes vers le site B et vers la copie hors ligne"
@@ -160,7 +195,12 @@ sleep 1
 "$PGBIN/pg_ctl" -D "$BASE/siteA/pg" stop -m immediate >/dev/null
 t0=$(now_ms)
 "$PGBIN/pg_ctl" -D "$BASE/siteB/pg" promote -w >/dev/null
-until [[ "$(psql_at $P_B "SELECT pg_is_in_recovery()")" == "f" ]]; do sleep 0.2; done
+promo_tries=0
+until [[ "$(psql_at $P_B "SELECT pg_is_in_recovery()")" == "f" ]]; do
+  promo_tries=$((promo_tries + 1))
+  if (( promo_tries > 300 )); then ko "Bascule : la réplique ne sort pas de la récupération" "délai dépassé"; break; fi
+  sleep 0.2
+done
 t1=$(now_ms)
 LAST_ON_B=$(psql_at $P_B "SELECT max(id) FROM ventes")
 ok "Bascule sur la réplique (promotion)" "$(( t1 - t0 )) ms"
@@ -175,7 +215,12 @@ restore_to() {  # $1 = dossier, $2 = port, $3 = dépôt, $4 = fichier de configu
     --target-action=promote --archive-mode=off restore
   sed -i "s/^port = .*/port = $2/" "$1/postgresql.conf"
   "$PGBIN/pg_ctl" -D "$1" -l "$BASE/log/$(basename "$1").log" start -w -t 600 >/dev/null
-  until [[ "$(psql_at "$2" "SELECT pg_is_in_recovery()" 2>/dev/null)" == "f" ]]; do sleep 0.5; done
+  local tries=0
+  until [[ "$(psql_at "$2" "SELECT pg_is_in_recovery()" 2>/dev/null)" == "f" ]]; do
+    tries=$((tries + 1))
+    if (( tries > 1200 )); then echo "Délai dépassé : le serveur restauré ne sort pas de la récupération." >&2; return 1; fi
+    sleep 0.5
+  done
 }
 
 log "7. Restauration PITR depuis le dépôt du site B, à l'instant précédant l'erreur ($T)"

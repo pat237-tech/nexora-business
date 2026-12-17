@@ -5,11 +5,17 @@ from django.core import signing
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from nexora.core.context import set_context
+
 MFA_SALT = "nexora.accounts.mfa"
 
 
 def issue_tokens(user, tenant_id=None) -> dict:
-    """Jetons émis uniquement après la double authentification."""
+    """Jetons émis uniquement après la double authentification.
+
+    Le contexte utilisateur est posé d'abord : les jetons de renouvellement sont protégés
+    par RLS (chaque utilisateur ne voit que les siens)."""
+    set_context(None, user.id)
     refresh = RefreshToken.for_user(user)
     refresh["mfa"] = True
     refresh["tid"] = str(tenant_id) if tenant_id else None
@@ -25,6 +31,7 @@ def password_stamp(user) -> str | None:
 
 def revoke_all_for_user(user) -> int:
     """Révoque toutes les sessions d'un utilisateur (changement de mot de passe, vol de jeton)."""
+    set_context(None, user.id)
     count = 0
     for token in OutstandingToken.objects.filter(user=user):
         _, created = BlacklistedToken.objects.get_or_create(token=token)

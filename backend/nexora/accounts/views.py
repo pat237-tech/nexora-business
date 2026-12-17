@@ -1,8 +1,11 @@
 """Points d'API d'authentification.
 
 Principe des réponses d'échec : on renvoie une réponse (et non une exception)
-lorsque des écritures doivent être conservées malgré l'échec (compteur de
-tentatives, journal), car une exception annulerait la transaction.
+lorsque des écritures doivent être conservées malgré l'échec (compteurs, journal),
+car une exception annulerait la transaction de la requête.
+
+Contexte : chaque endpoint pose le contexte utilisateur (RLS sur les jetons et les
+codes de double authentification) avant d'accéder aux tables protégées.
 """
 
 from __future__ import annotations
@@ -38,7 +41,9 @@ from nexora.core.api import NexoraAPIView
 from nexora.core.context import apply_db_context, set_context
 from nexora.core.ids import uuid7
 from nexora.core.models import Establishment, Tenant
+from nexora.core.net import client_ip
 
+from . import security
 from .models import Membership, Role, User
 from .tokens import (
     clear_refresh_cookie,
@@ -56,10 +61,20 @@ INVALID_CREDENTIALS = {
     "error": "invalid_credentials",
     "detail": "Identifiants invalides ou compte temporairement verrouillé.",
 }
+TOO_MANY_ATTEMPTS = {"error": "too_many_attempts", "detail": "Trop de tentatives. Réessayez plus tard."}
+MFA_LOCKED = {
+    "error": "mfa_locked",
+    "detail": "Trop de codes incorrects. Réessayez plus tard ou utilisez un code de secours.",
+}
 
 
 def _err(code, detail, http=status.HTTP_400_BAD_REQUEST):
     return Response({"error": code, "detail": detail}, status=http)
+
+
+def _retry_after(response, seconds: int):
+    response["Retry-After"] = str(max(1, int(seconds)))
+    return response
 
 
 def _audit_in_user_tenants(user, action, request, **kwargs):
@@ -124,15 +139,18 @@ class RegisterView(NexoraAPIView):
         tenant_id = uuid7()
         set_context(tenant_id, None)
         tenant = Tenant.objects.create(
-            id=tenant_id, name=d["company_name"], niu=d.get("niu", ""), sectors=d.get("sectors", [])
+            id=tenant_id,
+            name=d["company_name"],
+            niu=d.get("niu", ""),
+            sectors=d.get("sectors", []),
+            user_count=1,
+            establishment_count=1,
         )
         user = User.objects.create_user(d["email"], d["password"], d["full_name"])
         set_context(tenant_id, user.id)
         est = Establishment.objects.create(code="E01", name=d["establishment_name"])
+        # Premier membre de l'entreprise : la politique RLS n'autorise cet ajout que sur une entreprise vide.
         Membership.objects.create(user=user, role=Role.OWNER, default_establishment=est)
-        tenant.user_count = 1
-        tenant.establishment_count = 1
-        tenant.save(update_fields=["user_count", "establishment_count", "updated_at"])
         audit.record(
             "tenant.created",
             tenant_id=tenant_id,
@@ -172,35 +190,29 @@ class LoginView(NexoraAPIView):
     def post(self, request):
         email = str(request.data.get("email", "")).strip().lower()
         password = str(request.data.get("password", ""))
+        ip = client_ip(request)
         now = timezone.now()
         user = User.objects.filter(email=email).first() if email else None
-        if user is not None and user.is_locked(now):
-            _audit_in_user_tenants(user, "auth.login_refused_locked", request)
-            return Response(INVALID_CREDENTIALS, status=status.HTTP_401_UNAUTHORIZED)
+        if email:
+            wait = security.password_lock_seconds(email, ip, now)
+            if wait:
+                if user is not None:
+                    _audit_in_user_tenants(user, "auth.login_refused_locked", request)
+                return _retry_after(Response(INVALID_CREDENTIALS, status=status.HTTP_401_UNAUTHORIZED), wait)
         authed = authenticate(request, email=email, password=password)
         if authed is None:
+            if email:
+                security.password_register_failure(email, ip, now)
             if user is not None:
                 user.failed_login_count += 1
-                threshold = settings.NEXORA_LOCKOUT_THRESHOLD
-                if user.failed_login_count % threshold == 0:
-                    rounds = user.failed_login_count // threshold
-                    minutes = min(settings.NEXORA_LOCKOUT_BASE_MINUTES * 2 ** (rounds - 1), 24 * 60)
-                    user.locked_until = now + timedelta(minutes=minutes)
-                user.save(update_fields=["failed_login_count", "locked_until"])
+                user.save(update_fields=["failed_login_count"])
                 _audit_in_user_tenants(
-                    user,
-                    "auth.login_failed",
-                    request,
-                    after={
-                        "failed_count": user.failed_login_count,
-                        "locked_until": user.locked_until.isoformat() if user.locked_until else None,
-                    },
+                    user, "auth.login_failed", request, after={"failed_count": user.failed_login_count}
                 )
             return Response(INVALID_CREDENTIALS, status=status.HTTP_401_UNAUTHORIZED)
-        if authed.failed_login_count or authed.locked_until:
-            authed.failed_login_count = 0
-            authed.locked_until = None
-            authed.save(update_fields=["failed_login_count", "locked_until"])
+        security.password_register_success(email, ip)
+        # Un mot de passe correct ne remet PAS à zéro le compteur de double authentification.
+        set_context(None, authed.id)  # les appareils TOTP sont protégés par RLS
         has_totp = TOTPDevice.objects.filter(user=authed, confirmed=True).exists()
         stage = "verify" if has_totp else "setup"
         _audit_in_user_tenants(authed, "auth.password_ok", request, after={"next": f"mfa_{stage}"})
@@ -218,9 +230,17 @@ class _MfaBase(NexoraAPIView):
         if not data or data.get("stage") != stage:
             return None
         user = User.objects.filter(pk=data["uid"], is_active=True).first()
-        if user is None or user.is_locked():
+        if user is None:
             return None
+        set_context(None, user.id)  # les codes et appareils TOTP sont protégés par RLS
         return user
+
+
+def pending_is_fresh(device, now) -> bool:
+    """Une configuration TOTP en attente n'est valable que pendant NEXORA_TOTP_SETUP_TTL_MINUTES."""
+    if device.created_at is None:
+        return False
+    return now - device.created_at < timedelta(minutes=settings.NEXORA_TOTP_SETUP_TTL_MINUTES)
 
 
 class TotpSetupView(_MfaBase):
@@ -230,10 +250,18 @@ class TotpSetupView(_MfaBase):
         user = self._user_for(request, "setup")
         if user is None:
             return _err("invalid_mfa_token", "Session de vérification expirée.", status.HTTP_401_UNAUTHORIZED)
+        # Verrou de ligne sur le compte : deux appels simultanés sont sérialisés, aucun doublon d'appareil.
+        User.objects.select_for_update().filter(pk=user.pk).first()
         if TOTPDevice.objects.filter(user=user, confirmed=True).exists():
+            # Un appareil confirmé n'expose jamais son secret : aucune valeur n'est renvoyée ici.
             return _err("mfa_already_configured", "La double authentification est déjà configurée.")
-        TOTPDevice.objects.filter(user=user, confirmed=False).delete()
-        device = TOTPDevice.objects.create(user=user, name="Application d'authentification", confirmed=False)
+        now = timezone.now()
+        pending = TOTPDevice.objects.filter(user=user, confirmed=False).order_by("-id").first()
+        if pending is not None and pending_is_fresh(pending, now):
+            device = pending  # idempotent : même secret tant que la configuration est en attente et valide
+        else:
+            TOTPDevice.objects.filter(user=user, confirmed=False).delete()
+            device = TOTPDevice.objects.create(user=user, name="Application d'authentification", confirmed=False)
         uri = device.config_url
         img = qrcode.make(uri, image_factory=qrcode.image.svg.SvgPathImage)
         buf = io.BytesIO()
@@ -247,36 +275,119 @@ class TotpSetupView(_MfaBase):
         )
 
 
+def _check_mfa_allowed(user, ip, now):
+    """Retourne une réponse de refus si la vérification TOTP est bloquée, sinon None."""
+    if security.mfa_ip_blocked(ip):
+        return _retry_after(Response(TOO_MANY_ATTEMPTS, status=status.HTTP_429_TOO_MANY_REQUESTS), 900)
+    if user.mfa_is_locked(now):
+        remaining = int((user.mfa_locked_until - now).total_seconds())
+        return _retry_after(Response(MFA_LOCKED, status=status.HTTP_429_TOO_MANY_REQUESTS), remaining)
+    return None
+
+
+def _check_totp_code(user, code, now):
+    """Vérifie un code TOTP (anti-rejeu géré par django-otp). Retourne le résultat booléen."""
+    device = TOTPDevice.objects.filter(user=user, confirmed=True).first()
+    return device is not None and device.verify_token(code)
+
+
 class TotpConfirmView(_MfaBase):
     def post(self, request):
         user = self._user_for(request, "setup")
         if user is None:
             return _err("invalid_mfa_token", "Session de vérification expirée.", status.HTTP_401_UNAUTHORIZED)
+        now = timezone.now()
+        ip = client_ip(request)
+        blocked = _check_mfa_allowed(user, ip, now)
+        if blocked is not None:
+            return blocked
+        now_setup = timezone.now()
         device = TOTPDevice.objects.filter(user=user, confirmed=False).order_by("-id").first()
+        if device is not None and not pending_is_fresh(device, now_setup):
+            # Configuration périmée : elle ne peut plus être confirmée, et disparaît.
+            device.delete()
+            return _err(
+                "invalid_mfa_token",
+                "Configuration expirée : recommencez la configuration.",
+                status.HTTP_401_UNAUTHORIZED,
+            )
         code = str(request.data.get("code", "")).strip()
         if device is None or not device.verify_token(code):
-            _audit_in_user_tenants(user, "auth.mfa_setup_failed", request)
+            security.mfa_register_failure(user, ip, now)
+            _audit_in_user_tenants(user, "auth.mfa_setup_failed", request, after={"failed": user.mfa_failed_count})
+            if user.mfa_is_locked(now):
+                return _check_mfa_allowed(user, ip, now)
             return _err("invalid_code", "Code incorrect.", status.HTTP_401_UNAUTHORIZED)
         device.confirmed = True
         device.save(update_fields=["confirmed"])
+        security.mfa_register_success(user)
+        recovery_codes = security.generate_recovery_codes(user)
         _audit_in_user_tenants(user, "auth.mfa_enabled", request)
         tenant_id = _default_tenant_id(user)
         _audit_in_user_tenants(user, "auth.login_succeeded", request)
-        return _token_response(user, tenant_id)
+        response = _token_response(user, tenant_id)
+        # Affichés une seule fois : l'utilisateur doit les conserver hors de l'ordinateur.
+        response.data["recovery_codes"] = recovery_codes
+        return response
 
 
 class TotpVerifyView(_MfaBase):
+    """Second facteur : code TOTP à 6 chiffres, ou code de secours à 12 caractères (usage unique)."""
+
     def post(self, request):
         user = self._user_for(request, "verify")
         if user is None:
             return _err("invalid_mfa_token", "Session de vérification expirée.", status.HTTP_401_UNAUTHORIZED)
+        now = timezone.now()
+        ip = client_ip(request)
         code = str(request.data.get("code", "")).strip()
-        device = TOTPDevice.objects.filter(user=user, confirmed=True).first()
-        if device is None or not device.verify_token(code):
-            _audit_in_user_tenants(user, "auth.mfa_failed", request)
+        is_recovery = len(security.normalize_recovery_code(code)) == security.RECOVERY_LENGTH
+        if is_recovery:
+            # Le code de secours ignore le verrou TOTP (chemin de récupération), mais reste limité par IP.
+            if security.mfa_ip_blocked(ip):
+                return _retry_after(Response(TOO_MANY_ATTEMPTS, status=status.HTTP_429_TOO_MANY_REQUESTS), 900)
+            ok = security.consume_recovery_code(user, code, now)
+        else:
+            blocked = _check_mfa_allowed(user, ip, now)
+            if blocked is not None:
+                return blocked
+            ok = _check_totp_code(user, code, now)
+        if not ok:
+            security.mfa_register_failure(user, ip, now)
+            _audit_in_user_tenants(
+                user, "auth.mfa_failed", request, after={"method": "recovery" if is_recovery else "totp"}
+            )
+            if user.mfa_is_locked(now):
+                return _check_mfa_allowed(user, ip, now) or _err("invalid_code", "Code incorrect.", 401)
             return _err("invalid_code", "Code incorrect.", status.HTTP_401_UNAUTHORIZED)
+        security.mfa_register_success(user)
+        if is_recovery:
+            _audit_in_user_tenants(
+                user, "auth.recovery_code_used", request, after={"remaining": security.unused_recovery_codes(user)}
+            )
         _audit_in_user_tenants(user, "auth.login_succeeded", request)
         return _token_response(user, _default_tenant_id(user))
+
+
+class TotpRecoveryCodesView(NexoraAPIView):
+    """Régénère les codes de secours. Exige un code TOTP actuel : un jeton volé seul ne suffit pas."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        user = request.user
+        now = timezone.now()
+        ip = client_ip(request)
+        blocked = _check_mfa_allowed(user, ip, now)
+        if blocked is not None:
+            return blocked
+        if not _check_totp_code(user, str(request.data.get("code", "")).strip(), now):
+            security.mfa_register_failure(user, ip, now)
+            return _err("invalid_code", "Code incorrect.", status.HTTP_401_UNAUTHORIZED)
+        security.mfa_register_success(user)
+        codes = security.generate_recovery_codes(user)
+        _audit_in_user_tenants(user, "auth.recovery_codes_regenerated", request)
+        return Response({"recovery_codes": codes})
 
 
 # ----------------------------------------------------------- session & jetons
@@ -311,6 +422,7 @@ class RefreshView(NexoraAPIView):
         user = User.objects.filter(pk=payload.get("sub"), is_active=True).first()
         if user is None:
             return unauthorized
+        set_context(None, user.id)
         if BlacklistedToken.objects.filter(token__jti=payload.get("jti")).exists():
             revoked = revoke_all_for_user(user)
             _audit_in_user_tenants(user, "auth.refresh_reuse_detected", request, after={"revoked": revoked})
@@ -323,7 +435,6 @@ class RefreshView(NexoraAPIView):
             return unauthorized
         tenant_id = payload.get("tid")
         if tenant_id:
-            set_context(None, user.id)
             if not Membership.of_current_user.filter(tenant_id=tenant_id, is_active=True).exists():
                 tenant_id = _default_tenant_id(user)
         RefreshToken(raw).blacklist()
@@ -339,6 +450,7 @@ class LogoutView(NexoraAPIView):
         if raw:
             try:
                 payload = _decode_refresh(raw)
+                set_context(None, payload.get("sub"))
                 RefreshToken(raw).blacklist()
                 user = User.objects.filter(pk=payload.get("sub")).first()
                 if user:
@@ -449,11 +561,20 @@ class PasswordResetView(NexoraAPIView):
             password_validation.validate_password(password, user=user)
         except ValidationError as exc:
             return Response({"error": "invalid_password", "password": list(exc.messages)}, status=400)
+        set_context(None, user.id)  # appareils TOTP protégés par RLS
         user.set_password(password)
         user.password_changed_at = timezone.now()
         user.failed_login_count = 0
-        user.locked_until = None
-        user.save(update_fields=["password", "password_changed_at", "failed_login_count", "locked_until"])
+        security.mfa_reset_by_password_reset(user)
+        user.save(
+            update_fields=[
+                "password",
+                "password_changed_at",
+                "failed_login_count",
+                "mfa_failed_count",
+                "mfa_locked_until",
+            ]
+        )
         revoked = revoke_all_for_user(user)
         _audit_in_user_tenants(user, "auth.password_reset_completed", request, after={"revoked_sessions": revoked})
         return Response({"detail": "Mot de passe modifié. Vous pouvez vous connecter."})

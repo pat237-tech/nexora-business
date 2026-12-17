@@ -69,10 +69,13 @@ def test_update_cannot_move_row_to_other_tenant(ab):
 
 
 def test_composite_fk_blocks_cross_tenant_link(ab):
+    """Même avec le contexte de l'utilisateur ET celui de l'entreprise A (ce que pose l'application),
+    la clé composée interdit de relier une appartenance de A à un établissement de B."""
     a, b = ab
     est_b = establishments_of(b)[0]["id"]
     with app_connect() as conn:
         conn.execute(SET_CTX, [a.tenant_id])
+        conn.execute("SELECT set_config('app.user_id', %s, true)", [str(a.user_id)])
         with pytest.raises(psycopg.errors.ForeignKeyViolation):
             conn.execute("UPDATE memberships SET default_establishment_id = %s", [est_b])
 

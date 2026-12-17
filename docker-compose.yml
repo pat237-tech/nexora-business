@@ -1,8 +1,17 @@
-# Nexora Business — environnement local complet (développement et recette locale).
+# Nexora Business — environnement local (développement et recette locale).
 # Lancement : voir docs/installation.md. Aucun service payant n'est utilisé.
+#
+# Principe de moindre privilège : chaque service ne reçoit QUE les identifiants dont il a besoin.
+#   - db              : seul service qui connaît le superutilisateur PostgreSQL (initialisation).
+#   - migrate         : seul service qui connaît le rôle de migration ; s'arrête après exécution.
+#   - backend         : rôles nexora_app (API) et nexora_platform (console). Aucun autre.
+#   - auditor         : rôle nexora_auditor (lecture) et identité MinIO « auditeur » (écriture/lecture, pas de suppression).
+#   - backup          : aucun mot de passe de base ; accès local au socket et aux phrases de chiffrement pgBackRest.
+#   - minio           : identifiants racine ; utilisés uniquement par minio et minio-init.
+#   - tests           : profil « test » uniquement (lancé à la demande) ; seul service avec le superutilisateur.
 name: nexora-business
 
-x-backend-env: &backend-env
+x-django-common: &django-common
   NEXORA_ENV: development
   DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Renseignez .env}
   DJANGO_DEBUG: "true"
@@ -10,33 +19,20 @@ x-backend-env: &backend-env
   NEXORA_DB_HOST: db
   NEXORA_DB_PORT: "5432"
   NEXORA_DB_NAME: nexora
-  NEXORA_TEST_DB_NAME: nexora_test
-  NEXORA_DB_APP_USER: nexora_app
-  NEXORA_DB_APP_PASSWORD: ${NEXORA_APP_PASSWORD:?}
-  NEXORA_DB_MIGRATE_USER: nexora_migrate
-  NEXORA_DB_MIGRATE_PASSWORD: ${NEXORA_MIGRATE_PASSWORD:?}
-  NEXORA_DB_PLATFORM_USER: nexora_platform
-  NEXORA_DB_PLATFORM_PASSWORD: ${NEXORA_PLATFORM_PASSWORD:?}
-  NEXORA_DB_AUDITOR_USER: nexora_auditor
-  NEXORA_DB_AUDITOR_PASSWORD: ${NEXORA_AUDITOR_PASSWORD:?}
-  NEXORA_TEST_SUPERUSER: postgres
-  NEXORA_TEST_SUPERUSER_PASSWORD: ${POSTGRES_PASSWORD:?}
   NEXORA_CACHE_BACKEND: django_redis.cache.RedisCache
   NEXORA_CACHE_LOCATION: redis://redis:6379/0
   NEXORA_EMAIL_HOST: mailpit
   NEXORA_EMAIL_PORT: "1025"
   NEXORA_FRONTEND_URL: http://localhost:5173
   NEXORA_COOKIE_SECURE: "false"
-  NEXORA_AUDIT_STORE: s3
-  NEXORA_AUDIT_S3_ENDPOINT: http://minio:9000
-  NEXORA_AUDIT_S3_BUCKET: nexora-audit-checkpoints
-  NEXORA_AUDIT_S3_RETENTION_DAYS: "3650"
   NEXORA_AUDIT_SIGNING_KEY_FILE: /keys/audit-signing.pem
   NEXORA_AUDIT_KEY_REGISTRY_FILE: /keys/audit-keys.json
   NEXORA_AUDIT_WITNESS_EMAIL: ${NEXORA_AUDIT_WITNESS_EMAIL:-direction@exemple.cm}
-  AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?}
-  AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?}
-  AWS_DEFAULT_REGION: us-east-1
+  NEXORA_TRUSTED_PROXIES: "0"
+  # Limites de débit. Valeurs de PRODUCTION par défaut ; seul le fichier .env LOCAL (ignoré par Git) peut les
+  # assouplir pour les parcours de test. Voir docs/installation.md. Ne jamais les mettre dans une configuration de production.
+  NEXORA_THROTTLE_LOGIN: ${NEXORA_THROTTLE_LOGIN:-20/min}
+  NEXORA_THROTTLE_REGISTER: ${NEXORA_THROTTLE_REGISTER:-10/hour}
 
 services:
   # ---------------------------------------------------------------- site A
@@ -82,7 +78,22 @@ services:
       interval: 5s
       retries: 20
 
-  # Sauvegardes planifiées (même image, mêmes volumes, utilisateur postgres).
+  # Migrations : rôle de migration uniquement, exécution ponctuelle. Aucun autre service ne reçoit ces identifiants.
+  migrate:
+    build:
+      context: ./backend
+      target: runtime
+    command: ["python", "manage.py", "migrate", "--database", "migrator", "--noinput"]
+    restart: "no"
+    environment:
+      <<: *django-common
+      NEXORA_DB_MIGRATE_USER: nexora_migrate
+      NEXORA_DB_MIGRATE_PASSWORD: ${NEXORA_MIGRATE_PASSWORD:?}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Sauvegardes planifiées : aucun mot de passe de base (connexion locale au socket, utilisateur postgres).
   backup:
     build:
       context: ./infra
@@ -103,34 +114,44 @@ services:
         condition: service_healthy
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
 
   mailpit:
-    image: axllent/mailpit:latest
+    image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
     ports:
       - "127.0.0.1:8025:8025"
 
+  # API : rôles de l'application et de la console uniquement.
   backend:
-    build: ./backend
-    command: ["./docker-entrypoint-dev.sh"]
-    environment: *backend-env
+    build:
+      context: ./backend
+      target: runtime
+    command: ["bash", "docker-entrypoint-dev.sh"]
+    environment:
+      <<: *django-common
+      NEXORA_DB_APP_USER: nexora_app
+      NEXORA_DB_APP_PASSWORD: ${NEXORA_APP_PASSWORD:?}
+      NEXORA_DB_PLATFORM_USER: nexora_platform
+      NEXORA_DB_PLATFORM_PASSWORD: ${NEXORA_PLATFORM_PASSWORD:?}
     volumes:
       - ./backend:/app
-      - ./infra:/infra:ro
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       db:
         condition: service_healthy
       redis:
         condition: service_started
 
   frontend:
-    image: node:22
+    image: node:22.24.0@sha256:a9d1a8d55c021ed343f07bf360b214da01a663c00e1ea1ab925e64b296611a31
     working_dir: /app
     command: sh -c "npm ci --no-audit --no-fund && npm run dev"
     environment:
       NEXORA_API_URL: http://backend:8000
+      NEXORA_VITE_POLLING: "1"
     volumes:
       - ./frontend:/app
       - frontend_modules:/app/node_modules
@@ -140,9 +161,14 @@ services:
       - backend
 
   # ---------------------------------------------------------------- site B
+  # Identifiants racine : utilisés par minio et minio-init uniquement.
+  # Image construite depuis les tags publiés (voir infra/minio/Dockerfile) ; les images Docker Hub ne sont plus publiées.
   minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+    build:
+      context: ./infra/minio
+      target: minio
+    image: nexora-business-minio:RELEASE.2025-10-15T17-29-55Z
+    command: ["minio", "server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
@@ -150,32 +176,108 @@ services:
       - minio_siteb:/data
     ports:
       - "127.0.0.1:9001:9001"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
+  # Crée le bucket verrouillé et l'identité « auditeur » (permissions minimales), puis s'arrête.
   minio-init:
-    image: minio/mc:latest
+    build:
+      context: ./infra/minio
+      target: minio
+    image: nexora-business-minio:RELEASE.2025-10-15T17-29-55Z
     depends_on:
-      - minio
-    entrypoint: >
-      sh -c "until mc alias set siteb http://minio:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD}; do sleep 2; done;
-             mc mb --ignore-existing --with-lock siteb/nexora-audit-checkpoints"
+      minio:
+        condition: service_healthy
+    entrypoint: ["sh", "/init/init-minio.sh"]
+    restart: "no"
     environment:
+      MINIO_ENDPOINT: http://minio:9000
+      INIT_DIR: /init
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
-
-  auditor:
-    build: ./backend
-    command: ["./auditor-loop.sh"]
-    environment:
-      <<: *backend-env
-      # Le vérificateur se connecte uniquement avec le rôle en lecture seule.
-      NEXORA_DB_APP_USER: nexora_auditor
-      NEXORA_DB_APP_PASSWORD: ${NEXORA_AUDITOR_PASSWORD:?}
+      MINIO_AUDITOR_ACCESS_KEY: ${MINIO_AUDITOR_ACCESS_KEY:?}
+      MINIO_AUDITOR_SECRET_KEY: ${MINIO_AUDITOR_SECRET_KEY:?}
     volumes:
-      - ./backend:/app
+      - ./infra/minio:/init:ro
+
+  # Journal : identifiants de lecture PostgreSQL et identité MinIO « auditeur ». Jamais le rôle applicatif.
+  # Image runtime seule : le code est dans l'image, les tests n'y sont pas (.dockerignore).
+  auditor:
+    build:
+      context: ./backend
+      target: runtime
+    command: ["bash", "auditor-loop.sh"]
+    environment:
+      <<: *django-common
+      NEXORA_DB_AUDITOR_USER: nexora_auditor
+      NEXORA_DB_AUDITOR_PASSWORD: ${NEXORA_AUDITOR_PASSWORD:?}
+      NEXORA_AUDIT_STORE: s3
+      NEXORA_AUDIT_S3_ENDPOINT: http://minio:9000
+      NEXORA_AUDIT_S3_BUCKET: nexora-audit-checkpoints
+      NEXORA_AUDIT_S3_RETENTION_DAYS: "3650"
+      AWS_ACCESS_KEY_ID: ${MINIO_AUDITOR_ACCESS_KEY:?}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_AUDITOR_SECRET_KEY:?}
+      AWS_DEFAULT_REGION: us-east-1
+    volumes:
       - audit_keys_siteb:/keys
     depends_on:
-      backend:
-        condition: service_started
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+
+  # ---------------------------------------------------------------- tests (à la demande)
+  # Seul service qui reçoit le superutilisateur, pour créer la base de test jetable nexora_test.
+  # Lancement : docker compose --profile test run --rm tests
+  tests:
+    profiles: ["test"]
+    build:
+      context: ./backend
+      target: dev
+    command: ["pytest", "-q"]
+    # Les tests sont montés en lecture seule : ils restent absents de l'image runtime (.dockerignore).
+    # Seuls les fichiers du dépôt dont les tests ont besoin sont montés, jamais le fichier .env.
+    volumes:
+      - ./backend/tests:/app/tests:ro
+      - ./infra/db/sql:/repo/infra/db/sql:ro
+      - ./infra/backup/scenario-pitr.sh:/repo/infra/backup/scenario-pitr.sh:ro
+      - ./infra/minio:/repo/infra/minio:ro
+      - ./docker-compose.yml:/repo/docker-compose.yml:ro
+      - ./.env.example:/repo/.env.example:ro
+      - ./backend/Dockerfile:/repo/backend/Dockerfile:ro
+      - ./backend/.dockerignore:/repo/backend/.dockerignore:ro
+      - ./backend/docker-entrypoint-dev.sh:/repo/backend/docker-entrypoint-dev.sh:ro
+    environment:
+      <<: *django-common
+      NEXORA_REPO_ROOT: /repo
+      NEXORA_TEST_DB_NAME: nexora_test
+      NEXORA_TEST_ALLOW_RESET: "yes"
+      NEXORA_TEST_SUPERUSER: postgres
+      NEXORA_TEST_SUPERUSER_PASSWORD: ${POSTGRES_PASSWORD:?}
+      NEXORA_DB_APP_USER: nexora_app
+      NEXORA_DB_APP_PASSWORD: ${NEXORA_APP_PASSWORD:?}
+      NEXORA_DB_MIGRATE_USER: nexora_migrate
+      NEXORA_DB_MIGRATE_PASSWORD: ${NEXORA_MIGRATE_PASSWORD:?}
+      NEXORA_DB_PLATFORM_USER: nexora_platform
+      NEXORA_DB_PLATFORM_PASSWORD: ${NEXORA_PLATFORM_PASSWORD:?}
+      NEXORA_DB_AUDITOR_USER: nexora_auditor
+      NEXORA_DB_AUDITOR_PASSWORD: ${NEXORA_AUDITOR_PASSWORD:?}
+      # Série 17 (MinIO réel du site B). Le service tests est le seul à recevoir la racine MinIO, pour prouver
+      # qu'elle non plus ne peut pas supprimer une version verrouillée. Jamais utilisé en production.
+      NEXORA_MINIO_TEST_ALLOW: "yes"
+      NEXORA_MINIO_TEST_ENDPOINT: http://minio:9000
+      NEXORA_MINIO_TEST_ROOT_USER: ${MINIO_ROOT_USER:?}
+      NEXORA_MINIO_TEST_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
+      NEXORA_MINIO_TEST_AUDITOR_ACCESS_KEY: ${MINIO_AUDITOR_ACCESS_KEY:?}
+      NEXORA_MINIO_TEST_AUDITOR_SECRET_KEY: ${MINIO_AUDITOR_SECRET_KEY:?}
+    depends_on:
+      db:
+        condition: service_healthy
       minio-init:
         condition: service_completed_successfully
 

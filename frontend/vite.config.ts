@@ -31,6 +31,10 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: { "/api": { target: process.env.NEXORA_API_URL ?? "http://localhost:8000", changeOrigin: false } },
+    // Surveillance par interrogation, uniquement dans le conteneur Docker local (Windows ne propage pas toujours
+    // les notifications de fichiers dans les montages). Désactivée par défaut.
+    watch: process.env.NEXORA_VITE_POLLING === "1" ? { usePolling: true, interval: 500 } : undefined,
   },
-  test: { environment: "jsdom" },
+  // Tests unitaires uniquement dans src/ : e2e/ contient des tests Playwright, exécutés à part (npm run e2e).
+  test: { environment: "jsdom", include: ["src/**/*.test.{ts,tsx}"] },
 });

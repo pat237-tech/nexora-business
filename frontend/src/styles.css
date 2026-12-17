@@ -52,3 +52,6 @@ ul { margin: 0; padding-left: 1.1rem; }
 table { width: 100%; border-collapse: collapse; font-size: .9rem; }
 td, th { padding: .4rem .3rem; border-bottom: 1px solid var(--line); text-align: left; }
 .soon { color: var(--muted); }
+
+.recovery { list-style: none; padding: 0; columns: 2; }
+.recovery code { font-size: 1.05rem; letter-spacing: .08em; }

@@ -133,7 +133,11 @@ def test_migrations_lint():
     root = Path(__file__).resolve().parents[1] / "nexora"
     offenders = []
     for path in root.rglob("migrations/*.py"):
-        for m in FORBIDDEN_IN_MIGRATIONS.finditer(path.read_text(encoding="utf-8")):
+        # Seules les instructions comptent : les commentaires SQL (lignes « -- ») sont ignorés.
+        code = "\n".join(
+            line for line in path.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("--")
+        )
+        for m in FORBIDDEN_IN_MIGRATIONS.finditer(code):
             if m.group(0).upper().startswith("SECURITY") and path.name == "0002_protection.py":
                 continue  # audit_log_chain : seule fonction SECURITY DEFINER autorisée
             offenders.append(f"{path.name}: {m.group(0)}")

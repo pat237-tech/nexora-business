@@ -1,0 +1,144 @@
+"""Série 17 — stockage verrouillé contre un VRAI serveur compatible S3 (MinIO).
+
+Ces tests ne sont pas des simulations : ils s'exécutent contre un serveur MinIO réel, avec les identités
+créées par infra/minio/init-minio.sh. Ils écrivent sous un préfixe unique « tests/<uuid>/ » dans le bucket
+de checkpoints : les objets restent verrouillés pendant la durée de conservation. Ils ne doivent donc JAMAIS
+être lancés contre un MinIO de production. Garde-fou : NEXORA_MINIO_TEST_ALLOW=yes et un point d'accès local
+ou nommé « minio » (service de CI).
+
+Sans ces variables, la série est IGNORÉE (et le rapport le dit) : elle n'est jamais comptée comme réussie.
+"""
+
+import os
+import uuid
+from urllib.parse import urlparse
+
+import boto3
+import pytest
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+from nexora.audit.store import AlreadyExists, DeletionRefused, S3Store
+
+ENV = {
+    "endpoint": os.environ.get("NEXORA_MINIO_TEST_ENDPOINT", ""),
+    "root_user": os.environ.get("NEXORA_MINIO_TEST_ROOT_USER", ""),
+    "root_password": os.environ.get("NEXORA_MINIO_TEST_ROOT_PASSWORD", ""),
+    "auditor_key": os.environ.get("NEXORA_MINIO_TEST_AUDITOR_ACCESS_KEY", ""),
+    "auditor_secret": os.environ.get("NEXORA_MINIO_TEST_AUDITOR_SECRET_KEY", ""),
+    "bucket": os.environ.get("NEXORA_MINIO_TEST_BUCKET", "nexora-audit-checkpoints"),
+}
+
+pytestmark = [
+    pytest.mark.minio,
+    pytest.mark.skipif(
+        not all(ENV[k] for k in ("endpoint", "root_user", "root_password", "auditor_key", "auditor_secret"))
+        or os.environ.get("NEXORA_MINIO_TEST_ALLOW") != "yes",
+        reason="MinIO réel non fourni (NEXORA_MINIO_TEST_* et NEXORA_MINIO_TEST_ALLOW=yes) : série ignorée",
+    ),
+]
+
+
+def _host_is_test_service(endpoint: str) -> bool:
+    host = urlparse(endpoint).hostname or ""
+    return host in {"127.0.0.1", "localhost", "minio"}
+
+
+@pytest.fixture(scope="module")
+def clients():
+    if not _host_is_test_service(ENV["endpoint"]):
+        pytest.fail("Refus : l'endpoint ne ressemble pas à un service de test (127.0.0.1, localhost ou minio).")
+    cfg = Config(retries={"max_attempts": 1})
+    common = {"endpoint_url": ENV["endpoint"], "region_name": "us-east-1", "config": cfg}
+    root = boto3.client("s3", aws_access_key_id=ENV["root_user"], aws_secret_access_key=ENV["root_password"], **common)
+    auditor = boto3.client(
+        "s3", aws_access_key_id=ENV["auditor_key"], aws_secret_access_key=ENV["auditor_secret"], **common
+    )
+    return root, auditor
+
+
+@pytest.fixture
+def prefix():
+    return f"tests/{uuid.uuid4().hex}/"
+
+
+def denied(fn, *codes):
+    with pytest.raises(ClientError) as info:
+        fn()
+    assert info.value.response["Error"]["Code"] in codes, info.value.response["Error"]
+
+
+def test_bucket_has_object_lock_and_versioning(clients):
+    root, _ = clients
+    assert (
+        root.get_object_lock_configuration(Bucket=ENV["bucket"])["ObjectLockConfiguration"]["ObjectLockEnabled"]
+        == "Enabled"
+    )
+    assert root.get_bucket_versioning(Bucket=ENV["bucket"]).get("Status") == "Enabled"
+
+
+def test_auditor_writes_a_checkpoint_once_through_the_application_store(clients, prefix):
+    _, auditor = clients
+    store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=30, client=auditor)
+    key = prefix + "000000000001.json"
+    store.put_once(key, b'{"doc":{}}')
+    assert store.get(key) == b'{"doc":{}}'
+    with pytest.raises(AlreadyExists):
+        store.put_once(key, b'{"doc":"autre"}')  # If-None-Match: * refusé par le serveur
+    assert store.version_count(key) == 1
+
+
+def test_a_raw_overwrite_creates_a_visible_second_version(clients, prefix):
+    """Une réécriture directe est possible pour l'identité auditeur (PutObject) : elle n'est pas silencieuse.
+    Le vérificateur compte les versions et signale tout point de contrôle réécrit."""
+    _, auditor = clients
+    store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=30, client=auditor)
+    key = prefix + "000000000002.json"
+    store.put_once(key, b'{"doc":"original"}')
+    auditor.put_object(Bucket=ENV["bucket"], Key=key, Body=b'{"doc":"reecrit"}')
+    assert store.version_count(key) == 2
+
+
+def test_auditor_cannot_delete_checkpoints(clients, prefix):
+    _, auditor = clients
+    store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=30, client=auditor)
+    key = prefix + "000000000003.json"
+    store.put_once(key, b"{}")
+    with pytest.raises(DeletionRefused):
+        store.delete(key)
+    denied(lambda: auditor.delete_object(Bucket=ENV["bucket"], Key=key), "AccessDenied")
+
+
+def test_auditor_cannot_reconfigure_the_bucket(clients):
+    _, auditor = clients
+    denied(
+        lambda: auditor.put_bucket_versioning(Bucket=ENV["bucket"], VersioningConfiguration={"Status": "Suspended"}),
+        "AccessDenied",
+    )
+    denied(lambda: auditor.delete_bucket(Bucket=ENV["bucket"]), "AccessDenied")
+
+
+def test_even_root_cannot_delete_a_locked_version(clients, prefix):
+    root, auditor = clients
+    store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=30, client=auditor)
+    key = prefix + "000000000004.json"
+    store.put_once(key, b"{}")
+    version = root.list_object_versions(Bucket=ENV["bucket"], Prefix=key)["Versions"][0]["VersionId"]
+    denied(
+        lambda: root.delete_object(Bucket=ENV["bucket"], Key=key, VersionId=version), "InvalidRequest", "AccessDenied"
+    )
+    head = root.head_object(Bucket=ENV["bucket"], Key=key)
+    assert head["ObjectLockMode"] == "COMPLIANCE"
+
+
+def test_root_delete_marker_hides_nothing_silently(clients, prefix):
+    """La racine peut poser un marqueur de suppression (sans version) : l'objet disparaît de la liste,
+    mais la version verrouillée subsiste et le stockage signale la suppression (contrôle du vérificateur)."""
+    root, auditor = clients
+    store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=30, client=auditor)
+    key = prefix + "000000000005.json"
+    store.put_once(key, b"{}")
+    root.delete_object(Bucket=ENV["bucket"], Key=key)  # sans VersionId : marqueur de suppression
+    assert key not in store.list(prefix)
+    assert key in store.deleted_keys(prefix)
+    assert store.version_count(key) == 1  # la version verrouillée subsiste

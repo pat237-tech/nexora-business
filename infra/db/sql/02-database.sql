@@ -12,12 +12,8 @@ REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE, CREATE ON SCHEMA public TO nexora_owner;
 GRANT USAGE ON SCHEMA public TO nexora_app, nexora_platform, nexora_auditor;
 
--- Droits par défaut sur les objets créés par nexora_owner.
--- Volontairement absents : TRUNCATE, REFERENCES, TRIGGER.
-ALTER DEFAULT PRIVILEGES FOR ROLE nexora_owner IN SCHEMA public
-    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO nexora_app;
-ALTER DEFAULT PRIVILEGES FOR ROLE nexora_owner IN SCHEMA public
-    GRANT USAGE, SELECT ON SEQUENCES TO nexora_app;
+-- Aucun droit par défaut pour nexora_app : chaque table est accordée explicitement par migration
+-- (accounts/migrations/0004_least_privilege.py), avec sa politique RLS quand elle contient des données d'entreprise.
 ALTER DEFAULT PRIVILEGES FOR ROLE nexora_owner IN SCHEMA public
     REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 

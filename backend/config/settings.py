@@ -8,6 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import environ
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 env = environ.Env()
@@ -54,6 +55,9 @@ TEMPLATES = [
 
 
 def _db(user_var, password_var, *, atomic, role=None):
+    """Connexion d'un rôle. Identifiants vides si le service ne possède pas ce rôle :
+    Django ne se connecte qu'à l'utilisation, donc un service sans ce rôle démarre quand même
+    et échoue seulement s'il tente d'utiliser une connexion qui ne lui appartient pas."""
     options = {"application_name": "nexora-business"}
     if role:
         options["options"] = f"-c role={role}"
@@ -62,8 +66,8 @@ def _db(user_var, password_var, *, atomic, role=None):
         "NAME": env("NEXORA_DB_NAME", default="nexora"),
         "HOST": env("NEXORA_DB_HOST", default="localhost"),
         "PORT": env("NEXORA_DB_PORT", default="5432"),
-        "USER": env(user_var),
-        "PASSWORD": env(password_var),
+        "USER": env(user_var, default=""),
+        "PASSWORD": env(password_var, default=""),
         "ATOMIC_REQUESTS": atomic,
         "CONN_MAX_AGE": env.int("NEXORA_DB_CONN_MAX_AGE", default=60),
         "CONN_HEALTH_CHECKS": True,
@@ -128,6 +132,8 @@ REST_FRAMEWORK = {
     },
     "EXCEPTION_HANDLER": "nexora.core.exceptions.nexora_exception_handler",
     "UNAUTHENTICATED_USER": None,
+    # X-Forwarded-For n'est lu que pour un nombre explicite de proxies de confiance.
+    "NUM_PROXIES": env.int("NEXORA_TRUSTED_PROXIES", default=0),
 }
 
 SIMPLE_JWT = {
@@ -148,8 +154,21 @@ NEXORA_REFRESH_COOKIE = {
     "samesite": "Strict",
 }
 NEXORA_MFA_TOKEN_SECONDS = 300
-NEXORA_LOCKOUT_THRESHOLD = 5
-NEXORA_LOCKOUT_BASE_MINUTES = 15
+# Verrou du mot de passe : par couple (compte, adresse IP), jamais global au compte.
+NEXORA_LOCKOUT_THRESHOLD = env.int("NEXORA_LOCKOUT_THRESHOLD", default=5)
+NEXORA_LOCKOUT_BASE_MINUTES = env.int("NEXORA_LOCKOUT_BASE_MINUTES", default=15)
+NEXORA_LOCKOUT_MAX_MINUTES = env.int("NEXORA_LOCKOUT_MAX_MINUTES", default=60)
+# Double authentification : verrou TOTP par compte (les codes de secours restent utilisables).
+NEXORA_MFA_MAX_FAILURES = env.int("NEXORA_MFA_MAX_FAILURES", default=5)
+NEXORA_MFA_LOCK_BASE_MINUTES = env.int("NEXORA_MFA_LOCK_BASE_MINUTES", default=5)
+NEXORA_MFA_LOCK_MAX_MINUTES = env.int("NEXORA_MFA_LOCK_MAX_MINUTES", default=60)
+NEXORA_MFA_IP_MAX_FAILURES = env.int("NEXORA_MFA_IP_MAX_FAILURES", default=30)
+NEXORA_MFA_IP_WINDOW_SECONDS = env.int("NEXORA_MFA_IP_WINDOW_SECONDS", default=900)
+NEXORA_RECOVERY_CODES_COUNT = 10
+# Durée de vie d'une configuration TOTP non confirmée : au-delà, elle est remplacée et ne peut plus être confirmée.
+NEXORA_TOTP_SETUP_TTL_MINUTES = env.int("NEXORA_TOTP_SETUP_TTL_MINUTES", default=15)
+# Nombre de reverse proxies de confiance devant l'application (0 = aucun : REMOTE_ADDR seul).
+NEXORA_TRUSTED_PROXIES = env.int("NEXORA_TRUSTED_PROXIES", default=0)
 
 SPECTACULAR_SETTINGS = {"TITLE": "Nexora Business API", "VERSION": "0.1.0-phase1"}
 
@@ -192,3 +211,33 @@ LOGGING = {
     "handlers": {"console": {"class": "logging.StreamHandler", "formatter": "plain"}},
     "root": {"handlers": ["console"], "level": env("NEXORA_LOG_LEVEL", default="INFO")},
 }
+
+
+def _rate_per_hour(rate: str) -> float:
+    """Convertit une limite DRF (« 20/min », « 10/hour ») en requêtes par heure, pour comparaison."""
+    count, _, unit = rate.partition("/")
+    seconds = {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit.strip()[0]]
+    return float(count) * 3600 / seconds
+
+
+# ---------------------------------------------------------------- garde-fou de production
+# Un démarrage en production avec une configuration de développement est refusé, plutôt que de tourner en silence.
+if NEXORA_ENV == "production":
+    _problems = []
+    if DEBUG:
+        _problems.append("DJANGO_DEBUG doit être faux")
+    if "LocMem" in CACHES["default"]["BACKEND"]:
+        _problems.append("cache local interdit : les verrous doivent être partagés entre processus (Redis)")
+    if not NEXORA_REFRESH_COOKIE["secure"]:
+        _problems.append("NEXORA_COOKIE_SECURE doit être vrai (HTTPS obligatoire)")
+    if len(SECRET_KEY) < 50 or "changer-moi" in SECRET_KEY:
+        _problems.append("DJANGO_SECRET_KEY trop courte ou valeur d'exemple")
+    if NEXORA_AUDIT["STORE"] != "s3":
+        _problems.append("NEXORA_AUDIT_STORE doit être s3 (stockage verrouillé)")
+    # Les limites de débit locales (assouplies pour les tests Docker) ne doivent jamais partir en production.
+    for _var, _default in (("NEXORA_THROTTLE_LOGIN", "20/min"), ("NEXORA_THROTTLE_REGISTER", "10/hour")):
+        _value = env(_var, default=_default)
+        if _rate_per_hour(_value) > _rate_per_hour(_default):
+            _problems.append(f"{_var} plus permissive que la valeur de production ({_default})")
+    if _problems:
+        raise ImproperlyConfigured("Configuration de production refusée : " + " ; ".join(_problems))

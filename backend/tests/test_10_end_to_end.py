@@ -61,8 +61,10 @@ def test_user_member_of_two_tenants_switches_between_them():
 
     with transaction.atomic():
         user_a = User.objects.get(email="a@exemple.cm")
-    with tenant_context(b.tenant_id, None):
-        Membership.objects.create(user=user_a, role=Role.ACCOUNTANT)  # invitation (phase 2)
+    # Ajout d'un membre à une entreprise déjà peuplée : interdit à l'application (RLS), réservé à la
+    # migration ici. Les invitations (phase 2) passeront par une fonction à droits dédiés.
+    with transaction.atomic(using="migrator"), tenant_context(b.tenant_id, None, using="migrator"):
+        Membership.objects.using("migrator").create(user=user_a, role=Role.ACCOUNTANT)
     client, access = login(a.email, a.secret)
     client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
     me = client.get("/api/auth/me").data

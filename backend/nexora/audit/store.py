@@ -28,6 +28,10 @@ class FileStore:
     def __init__(self, root: str):
         self.root = Path(root)
 
+    def version_count(self, key: str) -> int:
+        """Un fichier n'a qu'une version : l'écriture exclusive l'interdit (voir put_once)."""
+        return 1 if (self.root / key).exists() else 0
+
     def put_once(self, key: str, data: bytes) -> None:
         path = self.root / key
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -45,7 +49,13 @@ class FileStore:
         base = self.root / prefix
         if not base.exists():
             return []
-        return sorted(str(p.relative_to(self.root)) for p in base.rglob("*.json"))
+        # Clés toujours au format POSIX (« / »), quel que soit le système : elles sont signées et comparées.
+        return sorted(p.relative_to(self.root).as_posix() for p in base.rglob("*.json"))
+
+    def deleted_keys(self, prefix: str) -> list[str]:
+        """Un fichier supprimé n'est plus listé : sa disparition ne peut pas être détectée ici.
+        Limite connue du poste de développement, qui n'est pas un stockage de recette."""
+        return []
 
     def written_at(self, key: str) -> dt.datetime:
         return dt.datetime.fromtimestamp((self.root / key).stat().st_mtime, tz=dt.UTC)
@@ -63,23 +73,30 @@ class S3Store:
         self.client = client or boto3.client("s3", endpoint_url=endpoint_url)
 
     def put_once(self, key: str, data: bytes) -> None:
+        """Écriture conditionnelle atomique (If-None-Match: *) : le serveur refuse toute écrasement,
+        sans course entre une vérification et l'écriture."""
         from botocore.exceptions import ClientError
 
-        try:
-            self.client.head_object(Bucket=self.bucket, Key=key)
-            raise AlreadyExists(key)
-        except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") not in ("404", "NoSuchKey", "NotFound"):
-                raise
         until = dt.datetime.now(dt.UTC) + dt.timedelta(days=self.retention_days)
-        self.client.put_object(
-            Bucket=self.bucket,
-            Key=key,
-            Body=data,
-            ContentType="application/json",
-            ObjectLockMode="COMPLIANCE",
-            ObjectLockRetainUntilDate=until,
-        )
+        try:
+            self.client.put_object(
+                Bucket=self.bucket,
+                Key=key,
+                Body=data,
+                ContentType="application/json",
+                ObjectLockMode="COMPLIANCE",
+                ObjectLockRetainUntilDate=until,
+                IfNoneMatch="*",
+            )
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("PreconditionFailed", "412", "ConditionalRequestConflict"):
+                raise AlreadyExists(key) from exc
+            raise
+
+    def version_count(self, key: str) -> int:
+        """Nombre de versions de la clé. Plus d'une version signifie qu'un objet a été réécrit."""
+        resp = self.client.list_object_versions(Bucket=self.bucket, Prefix=key)
+        return sum(1 for v in resp.get("Versions", []) if v.get("Key") == key)
 
     def get(self, key: str) -> bytes:
         return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
@@ -95,6 +112,24 @@ class S3Store:
             if not resp.get("IsTruncated"):
                 return sorted(keys)
             token = resp["NextContinuationToken"]
+
+    def deleted_keys(self, prefix: str) -> list[str]:
+        """Clés dont la version la plus récente est un marqueur de suppression.
+        Un marqueur de suppression fait disparaître l'objet de list() sans supprimer la version verrouillée :
+        sans cette lecture, la suppression du dernier point de contrôle passerait inaperçue."""
+        keys, key_marker, version_marker = set(), None, None
+        while True:
+            kwargs = {"Bucket": self.bucket, "Prefix": prefix}
+            if key_marker:
+                kwargs["KeyMarker"] = key_marker
+                kwargs["VersionIdMarker"] = version_marker
+            resp = self.client.list_object_versions(**kwargs)
+            for m in resp.get("DeleteMarkers", []):
+                if m.get("IsLatest"):
+                    keys.add(m["Key"])
+            if not resp.get("IsTruncated"):
+                return sorted(keys)
+            key_marker, version_marker = resp.get("NextKeyMarker"), resp.get("NextVersionIdMarker")
 
     def written_at(self, key: str) -> dt.datetime:
         return self.client.head_object(Bucket=self.bucket, Key=key)["LastModified"]

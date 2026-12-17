@@ -1,5 +1,12 @@
-# Intégration continue : analyses et tests uniquement. AUCUN déploiement.
+# Intégration continue : analyses, tests et vérifications de sécurité. AUCUN déploiement.
+#
+# Règle : un test critique ne doit jamais être « ignoré » en CI sans que le job échoue.
+#   - job backend  : tout test non marqué « backup » doit s'exécuter ; une seule skip non prévue fait échouer le job.
+#   - job pitr     : le scénario PITR s'exécute sur PostgreSQL 18 et pgBackRest ; sa présence est vérifiée.
+#   - job e2e      : le parcours navigateur s'exécute contre le backend et le frontend réels.
+#   - job stack    : docker compose est validé, les images sont construites et les tests tournent dans le profil « test ».
 name: CI
+
 on:
   push:
     branches: [main]
@@ -8,67 +15,192 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Identifiants de CI : jetables, valables uniquement pour les services éphémères de ce workflow.
+  CI_PG_SUPERUSER_PW: ci_superuser_pw_0123456789
+  CI_APP_PW: ci_app_pw_0123456789
+  CI_MIGRATE_PW: ci_migrate_pw_0123456789
+  CI_PLATFORM_PW: ci_platform_pw_0123456789
+  CI_AUDITOR_PW: ci_auditor_pw_0123456789
+  CI_MINIO_ROOT_PW: ci_minio_root_pw_0123456789
+  CI_MINIO_AUDITOR_KEY: nexora-auditor-ci
+  CI_MINIO_AUDITOR_SECRET: ci_minio_auditor_secret_0123456789
+  CI_DJANGO_SECRET: ci-secret-key-not-used-anywhere-else-0123456789abcdef
+
 jobs:
-  backend:
+  # ------------------------------------------------------------------ 1. analyses statiques
+  backend-quality:
+    name: Backend — qualité et dépendances
     runs-on: ubuntu-24.04
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_PASSWORD: ci_superuser_pw
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 20
-    env:
-      DJANGO_SECRET_KEY: ci-secret-key-not-used-anywhere-else-0123456789
-      NEXORA_DB_HOST: localhost
-      NEXORA_DB_APP_USER: nexora_app
-      NEXORA_DB_APP_PASSWORD: ci_app_pw
-      NEXORA_DB_MIGRATE_USER: nexora_migrate
-      NEXORA_DB_MIGRATE_PASSWORD: ci_migrate_pw
-      NEXORA_DB_PLATFORM_USER: nexora_platform
-      NEXORA_DB_PLATFORM_PASSWORD: ci_platform_pw
-      NEXORA_DB_AUDITOR_USER: nexora_auditor
-      NEXORA_DB_AUDITOR_PASSWORD: ci_auditor_pw
-      NEXORA_TEST_SUPERUSER_PASSWORD: ci_superuser_pw
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Outils PostgreSQL et PgBouncer
-        run: sudo apt-get update && sudo apt-get install -y postgresql-client pgbouncer
-      - name: Rôles PostgreSQL
-        env:
-          PGPASSWORD: ci_superuser_pw
-          NEXORA_PGHOST: localhost
-          NEXORA_SQL_DIR: infra/db/sql
-          NEXORA_DATABASES: nexora
-          NEXORA_MIGRATE_PASSWORD: ci_migrate_pw
-          NEXORA_APP_PASSWORD: ci_app_pw
-          NEXORA_PLATFORM_PASSWORD: ci_platform_pw
-          NEXORA_AUDITOR_PASSWORD: ci_auditor_pw
-        run: bash infra/db/init/10-nexora-setup.sh
-      - name: Dépendances (verrouillées, avec empreintes)
+      - name: Dépendances verrouillées (empreintes obligatoires)
         working-directory: backend
         run: |
           pip install --require-hashes -r requirements.txt
-          pip install -r requirements-dev.txt
-      - name: Analyse du code
+          pip install --require-hashes -r requirements-dev.txt
+      - name: Lint et format (ruff)
         working-directory: backend
         run: ruff check . && ruff format --check .
-      - name: Audit des dépendances
+      - name: Cohérence des migrations
+        working-directory: backend
+        env:
+          DJANGO_SECRET_KEY: ${{ env.CI_DJANGO_SECRET }}
+          NEXORA_DB_HOST: localhost
+        run: python manage.py makemigrations --check --dry-run
+      - name: Audit des dépendances Python (vulnérabilités connues)
         working-directory: backend
         run: pip install pip-audit && pip-audit -r requirements.txt
-      - name: Migrations à jour
-        working-directory: backend
-        run: python manage.py makemigrations --check --dry-run
-      - name: Tests (séries 1 à 8, 10, 11)
-        working-directory: backend
-        run: pytest -q
 
-  frontend:
+  # ------------------------------------------------------------------ 2. tests backend
+  backend-tests:
+    name: Backend — tests (PostgreSQL 18, PgBouncer, MinIO, RLS)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: ${{ env.CI_PG_SUPERUSER_PW }}
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 20
+    env:
+      DJANGO_SECRET_KEY: ${{ env.CI_DJANGO_SECRET }}
+      DJANGO_DEBUG: "false"
+      NEXORA_ENV: test
+      NEXORA_DB_HOST: localhost
+      NEXORA_DB_PORT: "5432"
+      NEXORA_DB_NAME: nexora
+      NEXORA_TEST_DB_NAME: nexora_test
+      NEXORA_TEST_ALLOW_RESET: "yes"
+      NEXORA_TEST_SUPERUSER: postgres
+      NEXORA_TEST_SUPERUSER_PASSWORD: ${{ env.CI_PG_SUPERUSER_PW }}
+      NEXORA_DB_APP_USER: nexora_app
+      NEXORA_DB_APP_PASSWORD: ${{ env.CI_APP_PW }}
+      NEXORA_DB_MIGRATE_USER: nexora_migrate
+      NEXORA_DB_MIGRATE_PASSWORD: ${{ env.CI_MIGRATE_PW }}
+      NEXORA_DB_PLATFORM_USER: nexora_platform
+      NEXORA_DB_PLATFORM_PASSWORD: ${{ env.CI_PLATFORM_PW }}
+      NEXORA_DB_AUDITOR_USER: nexora_auditor
+      NEXORA_DB_AUDITOR_PASSWORD: ${{ env.CI_AUDITOR_PW }}
+      NEXORA_CACHE_BACKEND: django.core.cache.backends.locmem.LocMemCache
+      NEXORA_FRONTEND_URL: http://localhost:5173
+      NEXORA_MINIO_TEST_ENDPOINT: http://127.0.0.1:9000
+      NEXORA_MINIO_TEST_ROOT_USER: nexora-root-ci
+      NEXORA_MINIO_TEST_ROOT_PASSWORD: ${{ env.CI_MINIO_ROOT_PW }}
+      NEXORA_MINIO_TEST_AUDITOR_ACCESS_KEY: ${{ env.CI_MINIO_AUDITOR_KEY }}
+      NEXORA_MINIO_TEST_AUDITOR_SECRET_KEY: ${{ env.CI_MINIO_AUDITOR_SECRET }}
+      NEXORA_MINIO_TEST_ALLOW: "yes"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Outils PostgreSQL (psql) et PgBouncer
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client pgbouncer
+      - name: Rôles PostgreSQL (script du dépôt, mêmes droits qu'en local)
+        env:
+          PGPASSWORD: ${{ env.CI_PG_SUPERUSER_PW }}
+          NEXORA_PGHOST: localhost
+          NEXORA_SQL_DIR: infra/db/sql
+          NEXORA_DATABASES: nexora
+          NEXORA_MIGRATE_PASSWORD: ${{ env.CI_MIGRATE_PW }}
+          NEXORA_APP_PASSWORD: ${{ env.CI_APP_PW }}
+          NEXORA_PLATFORM_PASSWORD: ${{ env.CI_PLATFORM_PW }}
+          NEXORA_AUDITOR_PASSWORD: ${{ env.CI_AUDITOR_PW }}
+        run: bash infra/db/init/10-nexora-setup.sh
+      - name: MinIO réel (stockage verrouillé) et initialisation par le script du dépôt
+        run: |
+          # Image MinIO compilée depuis les tags publiés (infra/minio/Dockerfile) : les images Docker Hub
+          # minio/minio et minio/mc ne sont plus publiées, et dl.min.io répond 410 Gone.
+          docker build -t nexora-business-minio infra/minio --target minio
+          docker run -d --name nexora-minio --network host \
+            -e MINIO_ROOT_USER=nexora-root-ci -e MINIO_ROOT_PASSWORD="$CI_MINIO_ROOT_PW" \
+            nexora-business-minio minio server /data --address 127.0.0.1:9000 --console-address 127.0.0.1:9001
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:9000/minio/health/live && break; sleep 2; done
+          docker run --rm --network host \
+            -e MINIO_ENDPOINT=http://127.0.0.1:9000 -e INIT_DIR=/init \
+            -e MINIO_ROOT_USER=nexora-root-ci -e MINIO_ROOT_PASSWORD -e MINIO_AUDITOR_ACCESS_KEY -e MINIO_AUDITOR_SECRET_KEY \
+            -v "$PWD/infra/minio:/init:ro" --entrypoint sh nexora-business-minio /init/init-minio.sh
+        env:
+          CI_MINIO_ROOT_PW: ${{ env.CI_MINIO_ROOT_PW }}
+          CI_MINIO_AUDITOR_KEY: ${{ env.CI_MINIO_AUDITOR_KEY }}
+          CI_MINIO_AUDITOR_SECRET: ${{ env.CI_MINIO_AUDITOR_SECRET }}
+          MINIO_ROOT_PASSWORD: ${{ env.CI_MINIO_ROOT_PW }}
+          MINIO_AUDITOR_ACCESS_KEY: ${{ env.CI_MINIO_AUDITOR_KEY }}
+          MINIO_AUDITOR_SECRET_KEY: ${{ env.CI_MINIO_AUDITOR_SECRET }}
+      - name: Dépendances (empreintes vérifiées)
+        working-directory: backend
+        run: |
+          pip install --require-hashes -r requirements.txt
+          pip install --require-hashes -r requirements-dev.txt
+      - name: Tests (tout sauf le scénario PITR, exécuté dans son propre job)
+        working-directory: backend
+        run: |
+          set -o pipefail
+          pytest -m "not backup" -q -rfEs --junitxml="$RUNNER_TEMP/junit-backend.xml" | tee "$RUNNER_TEMP/pytest-backend.txt"
+      - name: Aucun test critique ignoré
+        run: |
+          # Les seules exclusions admises en CI sont listées ici. Toute autre skip fait échouer le job.
+          skipped=$(grep -E '^SKIPPED' "$RUNNER_TEMP/pytest-backend.txt" || true)
+          unexpected=$(echo "$skipped" | grep -vE 'pgbouncer|pgBackRest' || true)
+          if [ -n "$unexpected" ]; then echo "Tests ignorés inattendus :"; echo "$unexpected"; exit 1; fi
+      - name: Résultats des tests (artefact)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-backend
+          path: ${{ runner.temp }}/junit-backend.xml
+
+  # ------------------------------------------------------------------ 3. PITR réel
+  pitr:
+    name: Sauvegarde et PITR (PostgreSQL 18 + pgBackRest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: PostgreSQL 18 (dépôt officiel) et pgBackRest
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y postgresql-18 pgbackrest jq
+          /usr/lib/postgresql/18/bin/postgres --version
+          pgbackrest version
+      - name: Scénario PITR (échoue si pgBackRest ou PostgreSQL 18 manquent)
+        env:
+          NEXORA_RUN_BACKUP_SCENARIO: "1"
+          SCENARIO_DIR: ${{ runner.temp }}/nexora-scenario
+          PGBIN: /usr/lib/postgresql/18/bin
+        run: |
+          set -o pipefail
+          bash infra/backup/scenario-pitr.sh | tee "$RUNNER_TEMP/pitr-proces-verbal.txt"
+          grep -q "Résultat global : CONFORME" "$RUNNER_TEMP/pitr-proces-verbal.txt"
+      - name: Procès-verbal (artefact)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pitr-proces-verbal
+          path: ${{ runner.temp }}/pitr-proces-verbal.txt
+
+  # ------------------------------------------------------------------ 4. frontend unitaire et build
+  frontend:
+    name: Frontend — lint, tests, build, audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: frontend
@@ -84,3 +216,154 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
+
+  # ------------------------------------------------------------------ 5. parcours navigateur
+  e2e:
+    name: Parcours navigateur (backend et frontend réels)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: ${{ env.CI_PG_SUPERUSER_PW }}
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 20
+    env:
+      DJANGO_SECRET_KEY: ${{ env.CI_DJANGO_SECRET }}
+      NEXORA_ENV: development
+      DJANGO_DEBUG: "true"
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      NEXORA_DB_HOST: localhost
+      NEXORA_DB_PORT: "5432"
+      NEXORA_DB_NAME: nexora
+      NEXORA_DB_APP_USER: nexora_app
+      NEXORA_DB_APP_PASSWORD: ${{ env.CI_APP_PW }}
+      NEXORA_DB_MIGRATE_USER: nexora_migrate
+      NEXORA_DB_MIGRATE_PASSWORD: ${{ env.CI_MIGRATE_PW }}
+      NEXORA_DB_PLATFORM_USER: nexora_platform
+      NEXORA_DB_PLATFORM_PASSWORD: ${{ env.CI_PLATFORM_PW }}
+      NEXORA_CACHE_BACKEND: django.core.cache.backends.locmem.LocMemCache
+      NEXORA_COOKIE_SECURE: "false"
+      NEXORA_FRONTEND_URL: http://localhost:5173
+      NEXORA_EMAIL_HOST: localhost
+      NEXORA_EMAIL_PORT: "1025"
+      # Débit relevé pour le seul parcours de test (plusieurs connexions successives depuis le même exécuteur).
+      # Les valeurs de production par défaut ne sont pas modifiées.
+      NEXORA_THROTTLE_LOGIN: 200/min
+      NEXORA_THROTTLE_REGISTER: 100/hour
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Rôles PostgreSQL et migrations (rôle de migration, comme le service « migrate »)
+        env:
+          PGPASSWORD: ${{ env.CI_PG_SUPERUSER_PW }}
+          NEXORA_PGHOST: localhost
+          NEXORA_SQL_DIR: infra/db/sql
+          NEXORA_DATABASES: nexora
+          NEXORA_MIGRATE_PASSWORD: ${{ env.CI_MIGRATE_PW }}
+          NEXORA_APP_PASSWORD: ${{ env.CI_APP_PW }}
+          NEXORA_PLATFORM_PASSWORD: ${{ env.CI_PLATFORM_PW }}
+          NEXORA_AUDITOR_PASSWORD: ${{ env.CI_AUDITOR_PW }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y postgresql-client
+          bash infra/db/init/10-nexora-setup.sh
+          pip install --require-hashes -r backend/requirements.txt
+          cd backend && NEXORA_DB_MIGRATE_USER=nexora_migrate python manage.py migrate --database migrator --noinput
+      - name: Backend (serveur de développement) et frontend
+        run: |
+          (cd backend && nohup python manage.py runserver 127.0.0.1:8000 --noreload > "$RUNNER_TEMP/backend.log" 2>&1 &)
+          (cd frontend && npm ci --no-audit --no-fund && NEXORA_API_URL=http://127.0.0.1:8000 nohup npx vite --host 127.0.0.1 --port 5173 --strictPort > "$RUNNER_TEMP/frontend.log" 2>&1 &)
+          for i in $(seq 1 60); do
+            curl -fs http://127.0.0.1:5173/api/health >/dev/null && break
+            sleep 2
+          done
+          curl -fs http://127.0.0.1:5173/api/health
+      - name: Navigateur Chromium et parcours E2E
+        working-directory: frontend
+        env:
+          NEXORA_E2E_URL: http://127.0.0.1:5173
+        run: |
+          npx playwright install --with-deps chromium
+          npx playwright test --reporter=line
+      - name: Journaux (artefact)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs
+          path: |
+            ${{ runner.temp }}/backend.log
+            ${{ runner.temp }}/frontend.log
+            frontend/test-results/
+
+  # ------------------------------------------------------------------ 6. configuration Docker
+  stack:
+    name: Docker Compose — configuration, images et tests dans le profil « test »
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fichier .env de CI (valeurs générées, jetables, non versionnées)
+        run: |
+          {
+            echo "DJANGO_SECRET_KEY=$(openssl rand -hex 32)"
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)"
+            echo "NEXORA_MIGRATE_PASSWORD=$(openssl rand -hex 16)"
+            echo "NEXORA_APP_PASSWORD=$(openssl rand -hex 16)"
+            echo "NEXORA_PLATFORM_PASSWORD=$(openssl rand -hex 16)"
+            echo "NEXORA_AUDITOR_PASSWORD=$(openssl rand -hex 16)"
+            echo "BACKUP_CIPHER_PASS=$(openssl rand -hex 24)"
+            echo "MINIO_ROOT_USER=nexora-root-ci"
+            echo "MINIO_ROOT_PASSWORD=$(openssl rand -hex 16)"
+            echo "MINIO_AUDITOR_ACCESS_KEY=nexora-auditor-ci"
+            echo "MINIO_AUDITOR_SECRET_KEY=$(openssl rand -hex 16)"
+          } > .env
+      - name: Validation de la configuration Compose
+        run: |
+          docker compose config --quiet
+          docker compose --profile test config --quiet
+      - name: Construction des images (cible runtime et cible dev)
+        run: |
+          docker build --target runtime -t nexora-backend:runtime backend
+          docker build --target dev -t nexora-backend:dev backend
+          docker build -t nexora-db -f infra/db/Dockerfile infra
+          docker compose build minio
+      - name: Démarrage progressif de la pile (db, migration, backend, MinIO)
+        run: |
+          # Un service ponctuel doit TERMINER avec le code 0 avant que le backend ne démarre.
+          run_once() {
+            docker compose up -d --no-deps "$1"
+            cid=$(docker compose ps -aq "$1")
+            status=$(docker wait "$cid")
+            if [ "$status" != "0" ]; then echo "$1 a échoué (code $status)"; docker compose logs "$1"; exit 1; fi
+          }
+          docker compose up -d --wait db
+          run_once migrate
+          docker compose up -d --wait backend minio
+          run_once minio-init
+          docker compose ps
+      - name: Vérification du backend
+        run: |
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8000/api/health && break; sleep 2; done
+          curl -fs http://127.0.0.1:8000/api/health
+      - name: Tests dans le profil « test » (conteneur éphémère avec superutilisateur)
+        # Exclusions explicites, couvertes par d'autres jobs : PgBouncer (job backend-tests), sauvegarde (job pitr).
+        # La série MinIO (17) est exécutée ici contre le MinIO réel de la pile. Un test ignoré fait échouer ce job (-rfE).
+        run: docker compose --profile test run --rm tests pytest -q -rfE -m "not pgbouncer and not backup"
+      - name: Arrêt et journaux
+        if: always()
+        run: docker compose logs --no-color > "$RUNNER_TEMP/compose.log" 2>&1 || true
+      - name: Journaux (artefact)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compose-logs
+          path: ${{ runner.temp }}/compose.log

@@ -62,10 +62,16 @@ def apply_db_context(tenant_id=None, user_id=None, using: str = "default") -> No
 
 
 def set_context(tenant_id=None, user_id=None, using: str = "default") -> None:
-    """Pose le contexte applicatif ET le contexte base de données."""
-    _current_tenant.set(uuid.UUID(str(tenant_id)) if tenant_id else None)
-    _current_user.set(uuid.UUID(str(user_id)) if user_id else None)
-    apply_db_context(tenant_id, user_id, using=using)
+    """Pose le contexte applicatif ET le contexte base de données.
+
+    Ordre : la base d'abord. Si la pose en base échoue (hors transaction, identifiant
+    invalide), le contexte Python précédent reste inchangé : aucune demi-pose ne subsiste.
+    """
+    tenant = uuid.UUID(str(tenant_id)) if tenant_id else None
+    user = uuid.UUID(str(user_id)) if user_id else None
+    apply_db_context(tenant, user, using=using)
+    _current_tenant.set(tenant)
+    _current_user.set(user)
 
 
 def clear_context() -> None:

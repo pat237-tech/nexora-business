@@ -22,10 +22,13 @@ class Command(BaseCommand):
             password_validation.validate_password(password, user=probe)
         except Exception as exc:  # noqa: BLE001
             raise CommandError(f"Mot de passe refusé : {exc}") from exc
-        with transaction.atomic():
-            if User.objects.filter(email=email.lower()).exists():
+        # Seul le rôle de migration (propriétaire des tables) peut poser is_platform_admin :
+        # l'application, même compromise, ne peut pas créer d'administrateur Nexora.
+        with transaction.atomic(using="migrator"):
+            manager = User.objects.db_manager("migrator")
+            if manager.filter(email=email.lower()).exists():
                 raise CommandError("Cette adresse existe déjà.")
-            User.objects.create_platform_admin(email, password, full_name)
+            manager.create_platform_admin(email, password, full_name)
         self.stdout.write(
             self.style.SUCCESS("Compte créé. La double authentification sera demandée à la première connexion.")
         )

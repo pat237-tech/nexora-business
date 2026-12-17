@@ -1,10 +1,7 @@
 """Série 5 — sécurité de la connexion."""
 
-import datetime as dt
-
 from django.core import mail
 from django.db import transaction
-from django.utils import timezone
 from rest_framework.test import APIClient
 
 from nexora.accounts.models import User
@@ -57,24 +54,6 @@ def test_mfa_token_cannot_be_forged_or_reused_for_setup():
     # Un jeton « vérification » ne permet pas de reconfigurer la double authentification.
     s = c.post("/api/auth/totp/setup", {"mfa_token": r.data["mfa_token"]}, format="json")
     assert s.status_code == 401
-
-
-def test_lockout_after_five_failures_and_generic_message():
-    owner = register_owner()
-    c = APIClient()
-    for _ in range(5):
-        r = c.post("/api/auth/login", {"email": owner.email, "password": "mauvais-mot-de-passe"}, format="json")
-        assert r.status_code == 401
-    r = c.post("/api/auth/login", {"email": owner.email, "password": PASSWORD}, format="json")
-    assert r.status_code == 401  # bon mot de passe, mais compte verrouillé
-    unknown = c.post("/api/auth/login", {"email": "inconnu@exemple.cm", "password": "x"}, format="json")
-    assert unknown.data == r.data  # même réponse : pas de fuite sur l'existence du compte
-    with transaction.atomic():
-        user = User.objects.get(email=owner.email)
-    assert user.locked_until is not None and user.locked_until > timezone.now() + dt.timedelta(minutes=14)
-    with travel(minutes=16):
-        r = c.post("/api/auth/login", {"email": owner.email, "password": PASSWORD}, format="json")
-        assert r.status_code == 200
 
 
 def test_expired_access_token_is_refused():

@@ -8,6 +8,7 @@ urlpatterns = [
     path("totp/setup", views.TotpSetupView.as_view(), name="totp-setup"),
     path("totp/confirm", views.TotpConfirmView.as_view(), name="totp-confirm"),
     path("totp/verify", views.TotpVerifyView.as_view(), name="totp-verify"),
+    path("totp/recovery-codes", views.TotpRecoveryCodesView.as_view(), name="totp-recovery-codes"),
     path("token/refresh", views.RefreshView.as_view(), name="token-refresh"),
     path("logout", views.LogoutView.as_view(), name="logout"),
     path("me", views.MeView.as_view(), name="me"),

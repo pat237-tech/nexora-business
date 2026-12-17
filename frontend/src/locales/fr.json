@@ -1,11 +1,80 @@
 {
-  "app": { "name": "Nexora Business", "tagline": "La gestion commerciale de votre entreprise, au même endroit." },
-  "common": { "email": "Adresse e-mail", "password": "Mot de passe", "continue": "Continuer", "back": "Retour", "loading": "Chargement…", "error": "Une erreur est survenue. Réessayez." },
-  "login": { "title": "Connexion", "submit": "Se connecter", "forgot": "Mot de passe oublié ?", "noAccount": "Pas encore de compte ?", "register": "Créer mon entreprise" },
-  "register": { "title": "Créer votre entreprise", "company": "Raison sociale", "niu": "NIU (facultatif)", "establishment": "Nom de votre première boutique ou du premier établissement", "fullName": "Votre nom complet", "passwordHelp": "Au moins 10 caractères, sans reprendre votre nom ou votre e-mail.", "submit": "Créer mon entreprise", "haveAccount": "Déjà un compte ? Se connecter" },
-  "mfa": { "setupTitle": "Sécurisez votre compte", "setupText": "Scannez ce code avec une application d'authentification (Google Authenticator, Microsoft Authenticator, Aegis…), puis saisissez le code à 6 chiffres affiché.", "secretLabel": "Ou saisissez cette clé manuellement :", "verifyTitle": "Vérification en deux étapes", "verifyText": "Saisissez le code à 6 chiffres de votre application d'authentification.", "code": "Code à 6 chiffres", "submit": "Valider" },
-  "forgot": { "title": "Mot de passe oublié", "text": "Indiquez votre adresse e-mail : si un compte existe, vous recevrez un lien pour choisir un nouveau mot de passe.", "submit": "Envoyer le lien", "sent": "Si un compte correspond à cette adresse, un e-mail vient d'être envoyé." },
-  "reset": { "title": "Nouveau mot de passe", "submit": "Enregistrer", "done": "Mot de passe modifié. Vous pouvez vous connecter." },
-  "tenants": { "title": "Choisissez une entreprise", "role": { "owner": "Propriétaire", "admin": "Administrateur", "manager": "Responsable", "seller": "Vendeur", "cashier": "Caissier", "stock": "Gestionnaire de stock", "accountant": "Comptable" } },
-  "home": { "welcome": "Bienvenue, {{name}}", "company": "Entreprise", "status": "Statut", "statusActive": "Active", "statusSuspended": "Suspendue : consultation et export uniquement", "establishments": "Établissements", "role": "Votre rôle", "soon": "Les modules Produits, Stocks, Ventes et Clients arriveront dans les prochaines phases.", "switch": "Changer d'entreprise", "logout": "Se déconnecter", "journal": "Dernières actions enregistrées" }
+  "app": {
+    "name": "Nexora Business",
+    "tagline": "La gestion commerciale de votre entreprise, au même endroit."
+  },
+  "common": {
+    "email": "Adresse e-mail",
+    "password": "Mot de passe",
+    "continue": "Continuer",
+    "back": "Retour",
+    "loading": "Chargement…",
+    "error": "Une erreur est survenue. Réessayez."
+  },
+  "login": {
+    "title": "Connexion",
+    "submit": "Se connecter",
+    "forgot": "Mot de passe oublié ?",
+    "noAccount": "Pas encore de compte ?",
+    "register": "Créer mon entreprise"
+  },
+  "register": {
+    "title": "Créer votre entreprise",
+    "company": "Raison sociale",
+    "niu": "NIU (facultatif)",
+    "establishment": "Nom de votre première boutique ou du premier établissement",
+    "fullName": "Votre nom complet",
+    "passwordHelp": "Au moins 10 caractères, sans reprendre votre nom ou votre e-mail.",
+    "submit": "Créer mon entreprise",
+    "haveAccount": "Déjà un compte ? Se connecter"
+  },
+  "mfa": {
+    "setupTitle": "Sécurisez votre compte",
+    "setupText": "Scannez ce code avec une application d'authentification (Google Authenticator, Microsoft Authenticator, Aegis…), puis saisissez le code à 6 chiffres affiché.",
+    "secretLabel": "Ou saisissez cette clé manuellement :",
+    "verifyTitle": "Vérification en deux étapes",
+    "verifyText": "Saisissez le code à 6 chiffres de votre application d'authentification.",
+    "code": "Code à 6 chiffres",
+    "submit": "Valider",
+    "recoveryTitle": "Vos codes de secours",
+    "recoveryText": "Conservez ces codes hors de cet ordinateur (papier, coffre). Chacun ne fonctionne qu'une fois et permet de vous connecter si vous n'avez plus votre application d'authentification. Ils ne seront plus jamais affichés.",
+    "recoveryDone": "J'ai conservé mes codes, continuer",
+    "verifyHelp": "Vous pouvez aussi saisir un code de secours (12 caractères)."
+  },
+  "forgot": {
+    "title": "Mot de passe oublié",
+    "text": "Indiquez votre adresse e-mail : si un compte existe, vous recevrez un lien pour choisir un nouveau mot de passe.",
+    "submit": "Envoyer le lien",
+    "sent": "Si un compte correspond à cette adresse, un e-mail vient d'être envoyé."
+  },
+  "reset": {
+    "title": "Nouveau mot de passe",
+    "submit": "Enregistrer",
+    "done": "Mot de passe modifié. Vous pouvez vous connecter."
+  },
+  "tenants": {
+    "title": "Choisissez une entreprise",
+    "role": {
+      "owner": "Propriétaire",
+      "admin": "Administrateur",
+      "manager": "Responsable",
+      "seller": "Vendeur",
+      "cashier": "Caissier",
+      "stock": "Gestionnaire de stock",
+      "accountant": "Comptable"
+    }
+  },
+  "home": {
+    "welcome": "Bienvenue, {{name}}",
+    "company": "Entreprise",
+    "status": "Statut",
+    "statusActive": "Active",
+    "statusSuspended": "Suspendue : consultation et export uniquement",
+    "establishments": "Établissements",
+    "role": "Votre rôle",
+    "soon": "Les modules Produits, Stocks, Ventes et Clients arriveront dans les prochaines phases.",
+    "switch": "Changer d'entreprise",
+    "logout": "Se déconnecter",
+    "journal": "Dernières actions enregistrées"
+  }
 }

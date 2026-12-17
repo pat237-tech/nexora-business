@@ -39,7 +39,29 @@ def public_b64(key: Ed25519PrivateKey) -> str:
     return base64.b64encode(raw).decode("ascii")
 
 
+# Dossiers où une clé privée ne doit JAMAIS être écrite : ils contiennent les sauvegardes
+# qu'elle doit protéger (dépôts pgBackRest) ou les données de la base.
+FORBIDDEN_KEY_DIRS = (
+    "/var/lib/pgbackrest",
+    "/var/lib/pgbackrest-offline",
+    "/var/lib/postgresql",
+    "/var/spool/pgbackrest",
+)
+
+
+def check_key_location(path: str, forbidden=FORBIDDEN_KEY_DIRS) -> None:
+    """Refuse un emplacement de clé situé dans un dépôt de sauvegarde ou dans les données de la base."""
+    resolved = Path(path).as_posix()
+    for base in forbidden:
+        if resolved == base or resolved.startswith(base.rstrip("/") + "/"):
+            raise KeyError_(
+                f"Emplacement refusé pour une clé de signature : {path} est dans {base}. "
+                "La clé doit être séparée des sauvegardes qu'elle protège."
+            )
+
+
 def save_private_key(key: Ed25519PrivateKey, path: str) -> None:
+    check_key_location(path)
     pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -153,6 +175,10 @@ def shamir_combine(parts: list[str]) -> bytes:
     for part in parts:
         x_str, hex_str = part.strip().split("-", 1)
         points.append((int(x_str), bytes.fromhex(hex_str)))
+    if len({x for x, _ in points}) != len(points):
+        raise ValueError("Parts en double : chaque part doit être utilisée une seule fois.")
+    if len({len(y) for _, y in points}) != 1:
+        raise ValueError("Parts incompatibles : longueurs différentes.")
     length = len(points[0][1])
     out = bytearray()
     for i in range(length):

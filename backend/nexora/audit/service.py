@@ -11,6 +11,7 @@ import uuid
 from django.db import connections
 
 from nexora.core.ids import PLATFORM_SCOPE
+from nexora.core.net import client_ip
 
 from .canonical import canonical_json
 
@@ -18,10 +19,7 @@ from .canonical import canonical_json
 def _client_info(request):
     if request is None:
         return {}
-    meta = request.META
-    forwarded = meta.get("HTTP_X_FORWARDED_FOR", "")
-    ip = forwarded.split(",")[0].strip() if forwarded else meta.get("REMOTE_ADDR", "")
-    return {"ip": ip, "user_agent": meta.get("HTTP_USER_AGENT", "")[:200]}
+    return {"ip": client_ip(request), "user_agent": request.META.get("HTTP_USER_AGENT", "")[:200]}
 
 
 def record(

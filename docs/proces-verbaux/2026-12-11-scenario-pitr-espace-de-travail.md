@@ -1,3 +1,5 @@
+> **Note (11/12/2026, après correction de la phase 1)** : ce procès-verbal a été produit avant la correction, sur PostgreSQL 16.15 dans un espace de travail. Il ne prouve pas le comportement sur PostgreSQL 18. La preuve à retenir est le job CI `pitr` (PostgreSQL 18 et pgBackRest), qui produit son propre procès-verbal.
+
 # Procès-verbal — scénario réplication, sauvegardes et PITR
 
 - Date : 2026-12-11T09:40:31+01:00

@@ -21,7 +21,7 @@ from django.db import connections, transaction
 from django_otp.oath import TOTP
 from rest_framework.test import APIClient
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(os.environ.get("NEXORA_REPO_ROOT") or Path(__file__).resolve().parents[2])
 SQL_DIR = REPO / "infra" / "db" / "sql"
 PASSWORD = "Mot-de-passe-solide-2026"
 
@@ -58,10 +58,22 @@ def app_connect(alias="default", **kw):
     return psycopg.connect(**db_params(alias), **kw)
 
 
+def assert_reset_allowed(name: str) -> None:
+    """Garde-fou : les tests suppriment et recréent une base. Seule la base de test explicitement
+    désignée par NEXORA_TEST_DB_NAME peut l'être, et seulement si NEXORA_TEST_ALLOW_RESET=yes."""
+    declared = os.environ.get("NEXORA_TEST_DB_NAME", "")
+    if os.environ.get("NEXORA_TEST_ALLOW_RESET") != "yes":
+        raise RuntimeError("Tests destructifs refusés : définir NEXORA_TEST_ALLOW_RESET=yes (infrastructure jetable).")
+    if not declared or name != declared:
+        raise RuntimeError(f"Base refusée : {name!r} n'est pas la base de test déclarée {declared!r}.")
+    if not name.endswith("_test") or name in {"nexora", "postgres", "template0", "template1"}:
+        raise RuntimeError(f"Base refusée : {name!r} ne ressemble pas à une base de test.")
+
+
 @pytest.fixture(scope="session")
 def django_db_setup(django_db_blocker):
     name = settings.DATABASES["default"]["NAME"]
-    assert name.endswith("_test"), "Les tests ne tournent que sur une base *_test."
+    assert_reset_allowed(name)
     with psycopg.connect(**superuser_conninfo("postgres"), autocommit=True) as conn:
         conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
         conn.execute(f'CREATE DATABASE "{name}"')
@@ -131,20 +143,26 @@ def totp_now(secret_b32: str, drift: int = 0) -> str:
 
 
 def reset_totp_replay(email):
-    """Autorise la réutilisation du code courant (protection anti-rejeu) entre deux connexions d'un test."""
+    """Autorise la réutilisation du code courant (protection anti-rejeu) entre deux connexions d'un test.
+
+    Passe par le rôle de migration : l'application n'a pas le droit de modifier ces champs."""
     from django_otp.plugins.otp_totp.models import TOTPDevice
 
-    with transaction.atomic():
-        TOTPDevice.objects.filter(user__email=email).update(last_t=-1, throttling_failure_count=0)
+    with transaction.atomic(using="migrator"):
+        TOTPDevice.objects.using("migrator").filter(user__email=email).update(
+            last_t=-1, throttling_failure_count=0, throttling_failure_timestamp=None
+        )
 
 
 class Owner:
-    def __init__(self, email, tenant_id, access, secret, client):
+    def __init__(self, email, tenant_id, access, secret, client, user_id=None, recovery_codes=None):
+        self.recovery_codes = recovery_codes or []
         self.email = email
         self.tenant_id = tenant_id
         self.access = access
         self.secret = secret
         self.client = client  # garde le cookie de renouvellement
+        self.user_id = user_id
 
     def auth(self, client=None):
         c = client or APIClient()
@@ -173,7 +191,11 @@ def register_owner(company="Boutique A", email="a@exemple.cm", establishment="Ak
     secret = setup.data["secret"]
     conf = client.post("/api/auth/totp/confirm", {"mfa_token": mfa, "code": totp_now(secret)}, format="json")
     assert conf.status_code == 200, conf.content
-    return Owner(email, r.data["tenant_id"], conf.data["access"], secret, client)
+    from nexora.accounts.models import User
+
+    with transaction.atomic():
+        user_id = User.objects.get(email=email).id
+    return Owner(email, r.data["tenant_id"], conf.data["access"], secret, client, user_id, conf.data["recovery_codes"])
 
 
 def login(email, secret, client=None):
@@ -214,8 +236,8 @@ def platform_admin(email="admin@nexora.cm"):
     """Crée un administrateur Nexora et le connecte (double authentification configurée)."""
     from nexora.accounts.models import User
 
-    with transaction.atomic():
-        User.objects.create_platform_admin(email, PASSWORD, "Admin Nexora")
+    with transaction.atomic(using="migrator"):
+        User.objects.db_manager("migrator").create_platform_admin(email, PASSWORD, "Admin Nexora")
     client = APIClient()
     r = client.post("/api/auth/login", {"email": email, "password": PASSWORD}, format="json")
     assert r.status_code == 200 and r.data["mfa_required"] == "setup"
