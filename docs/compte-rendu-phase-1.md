@@ -41,7 +41,7 @@ et `minio-init`. L'identité auditeur va à `minio-init`, `auditor` et au seul s
 | `backup` | Up | Archivage WAL et sauvegarde complète vérifiés |
 | `minio` | Up, healthy | Healthcheck `curl /minio/health/live` |
 | `minio-init` | Exited 0 | Relancé : sortie 0, aucune erreur |
-| `auditor` | Up, **attend la clé de signature** | Message : « Clé de signature absente » ; comportement attendu |
+| `auditor` | Up, **opérationnel** : points signés avec la clé `k2026-12-r1`, `audit_verify` : « Journal intègre », code 0 | Clé créée par le responsable (3 parts conservées séparément, parts non communiquées) |
 
 Volumes Docker conservés : `pgdata`, `pgsocket`, `backup_siteb`, `minio_siteb`, `audit_keys_siteb`, `frontend_modules`.
 Aucun volume supprimé, aucun `prune`, aucun `down -v`.
@@ -104,7 +104,7 @@ MinIO AIStor (licence commerciale), RustFS (non vérifié).
 
 | # | Action | Responsable | Pourquoi bloquant |
 | --- | --- | --- | --- |
-| A | Générer la clé du journal avec `--kid k2026-12-r1 --split`, conserver les 3 parts à 3 endroits distincts | Patrick | Le journal n'est pas signé sans clé ; la génération affiche des secrets qui ne doivent pas passer par un outil ou une conversation |
+| A | ~~Générer la clé du journal~~ **Fait le 2026-12-18** : clé `k2026-12-r1`, 3 parts conservées à 3 endroits distincts par le responsable | Patrick | Clos |
 | B | Exécuter actionlint : `docker run --rm -v "<chemin du dépôt>:/repo" -w /repo rhysd/actionlint:1.7.7` (ou installation locale) et transmettre la sortie | Patrick | L'installation a été refusée par le système de sécurité ; le lint n'a donc pas été exécuté |
 | C | Indiquer l'URL du dépôt GitHub Nexora Business et autoriser un push sur la branche `validation/phase-1-2026-12-17` | Patrick | Le remote `origin` pointe vers `/home/claude/nexora-business`, absent de ce poste ; aucun dépôt GitHub n'est configuré. L'owner n'est pas déterminable sans lui |
 | D | Décider du sort des éléments hors dépôt : `nexora-tools\quarantine-split-path-2026-12-17\`, `nexora-tools\backup-dotenv.before-throttle` (**contient des secrets**), `nexora-tools\seaweed-spike\`, `nexora-tools\pinned-minio\` | Patrick | Conservés intacts ; aucune suppression sans accord |
@@ -136,7 +136,7 @@ développement (aucune correction non disruptive) ; caractères mal décodés da
 
 | Critère | État |
 | --- | --- |
-| A. Pile complète démarrée, santé vérifiée | **Atteint**, sauf `auditor` qui attend la clé (action A) |
+| A. Pile complète démarrée, santé vérifiée, journal signé opérationnel | **Atteint** (auditeur opérationnel depuis la clé `k2026-12-r1`) |
 | B. Sécurité : identifiants séparés, permissions MinIO et PostgreSQL | **Atteint** (séries 13, 16, 17) |
 | C. Tests : suite backend, frontend, série 17, TOTP | **Atteint localement** ; PgBouncer et test de sauvegarde unitaire non exécutés |
 | D. Sauvegardes : restauration réelle et PITR | **Atteint localement** (section 4) |

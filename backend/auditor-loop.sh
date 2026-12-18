@@ -3,10 +3,12 @@
 # vérification complète chaque heure, témoin quotidien envoyé à la direction.
 set -uo pipefail
 if [[ ! -f "$NEXORA_AUDIT_SIGNING_KEY_FILE" ]]; then
-  echo "Clé de signature absente. Créez-la une fois :"
-  echo "  docker compose run --rm auditor python manage.py audit_keygen --kid k$(date +%Y-%m) --split"
+  echo "Clé de signature absente. Créez-la une fois, avec un identifiant NOUVEAU (jamais réutilisé) :"
+  echo "  docker compose run --rm auditor python manage.py audit_keygen --kid <identifiant-nouveau> --split"
   echo "et conservez les 3 parts affichées dans 3 endroits distincts."
-  sleep infinity
+  # Attend la clé sans redémarrage manuel : dès que le fichier existe, le service démarre.
+  until [[ -f "$NEXORA_AUDIT_SIGNING_KEY_FILE" ]]; do sleep 30; done
+  echo "Clé de signature détectée : démarrage des points de contrôle."
 fi
 n=0; last_witness=""
 while true; do
