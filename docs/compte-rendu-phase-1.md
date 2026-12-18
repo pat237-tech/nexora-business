@@ -105,7 +105,7 @@ MinIO AIStor (licence commerciale), RustFS (non vérifié).
 | # | Action | Responsable | Pourquoi bloquant |
 | --- | --- | --- | --- |
 | A | ~~Générer la clé du journal~~ **Fait le 2026-12-18** : clé `k2026-12-r1`, 3 parts conservées à 3 endroits distincts par le responsable | Patrick | Clos |
-| B | Exécuter actionlint : `docker run --rm -v "<chemin du dépôt>:/repo" -w /repo rhysd/actionlint:1.7.7` (ou installation locale) et transmettre la sortie | Patrick | L'installation a été refusée par le système de sécurité ; le lint n'a donc pas été exécuté |
+| B | ~~Exécuter actionlint~~ **Fait le 2026-12-18** : actionlint 1.7.7 (image officielle) relancé après correction ; sortie vide, code 0 | Patrick | Clos |
 | C | Indiquer l'URL du dépôt GitHub Nexora Business et autoriser un push sur la branche `validation/phase-1-2026-12-17` | Patrick | Le remote `origin` pointe vers `/home/claude/nexora-business`, absent de ce poste ; aucun dépôt GitHub n'est configuré. L'owner n'est pas déterminable sans lui |
 | D | Décider du sort des éléments hors dépôt : `nexora-tools\quarantine-split-path-2026-12-17\`, `nexora-tools\backup-dotenv.before-throttle` (**contient des secrets**), `nexora-tools\seaweed-spike\`, `nexora-tools\pinned-minio\` | Patrick | Conservés intacts ; aucune suppression sans accord |
 | E | Décider du `.wslconfig` (mémoire) | Patrick | Hors critères de clôture ; nécessite un arrêt de WSL |
@@ -140,7 +140,7 @@ développement (aucune correction non disruptive) ; caractères mal décodés da
 | B. Sécurité : identifiants séparés, permissions MinIO et PostgreSQL | **Atteint** (séries 13, 16, 17) |
 | C. Tests : suite backend, frontend, série 17, TOTP | **Atteint localement** ; PgBouncer et test de sauvegarde unitaire non exécutés |
 | D. Sauvegardes : restauration réelle et PITR | **Atteint localement** (section 4) |
-| E. CI GitHub verte avec actionlint | **Non atteint** (actions B et C) |
+| E. CI GitHub verte avec actionlint | actionlint **validé** (code 0 après correction) ; CI GitHub **non atteinte** (action C) |
 | F. Documentation alignée sur l'architecture réelle | **Atteint** (ce document, `securite.md`, `sauvegarde-restauration.md`, `installation.md`, `stockage-audit-minio.md`, ADR 0008, README) |
 
 ## 9. Procédure de démarrage
