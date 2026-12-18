@@ -22,8 +22,9 @@ from nexora.audit.store import AlreadyExists, DeletionRefused, S3Store
 
 ENV = {
     "endpoint": os.environ.get("NEXORA_MINIO_TEST_ENDPOINT", ""),
-    "root_user": os.environ.get("NEXORA_MINIO_TEST_ROOT_USER", ""),
-    "root_password": os.environ.get("NEXORA_MINIO_TEST_ROOT_PASSWORD", ""),
+    # Identité privilégiée de TEST (optionnelle) : preuve d'absence de suppression sur le bucket de test.
+    "priv_key": os.environ.get("NEXORA_MINIO_TEST_PRIVILEGED_ACCESS_KEY", ""),
+    "priv_secret": os.environ.get("NEXORA_MINIO_TEST_PRIVILEGED_SECRET_KEY", ""),
     # Identité DE TEST (« nexora-test ») : elle écrit dans le bucket de test uniquement.
     "auditor_key": os.environ.get("NEXORA_MINIO_TEST_ACCESS_KEY", ""),
     "auditor_secret": os.environ.get("NEXORA_MINIO_TEST_SECRET_KEY", ""),
@@ -36,7 +37,7 @@ ENV = {
 pytestmark = [
     pytest.mark.minio,
     pytest.mark.skipif(
-        not all(ENV[k] for k in ("endpoint", "root_user", "root_password", "auditor_key", "auditor_secret"))
+        not all(ENV[k] for k in ("endpoint", "auditor_key", "auditor_secret"))
         or os.environ.get("NEXORA_MINIO_TEST_ALLOW") != "yes",
         reason="MinIO réel non fourni (NEXORA_MINIO_TEST_* et NEXORA_MINIO_TEST_ALLOW=yes) : série ignorée",
     ),
@@ -54,11 +55,22 @@ def clients():
         pytest.fail("Refus : l'endpoint ne ressemble pas à un service de test (127.0.0.1, localhost ou minio).")
     cfg = Config(retries={"max_attempts": 1})
     common = {"endpoint_url": ENV["endpoint"], "region_name": "us-east-1", "config": cfg}
-    root = boto3.client("s3", aws_access_key_id=ENV["root_user"], aws_secret_access_key=ENV["root_password"], **common)
+    # Aucune racine MinIO : identité de test, et identité privilégiée de test si elle est fournie.
+    root = (
+        boto3.client("s3", aws_access_key_id=ENV["priv_key"], aws_secret_access_key=ENV["priv_secret"], **common)
+        if ENV["priv_key"] and ENV["priv_secret"]
+        else None
+    )
     auditor = boto3.client(
         "s3", aws_access_key_id=ENV["auditor_key"], aws_secret_access_key=ENV["auditor_secret"], **common
     )
     return root, auditor
+
+
+PRIVILEGED_REASON = (
+    "identité privilégiée de test non fournie (NEXORA_MINIO_TEST_PRIVILEGED_*) : test non exécuté. "
+    "Décision requise : voir docs/stockage-audit-minio.md"
+)
 
 
 @pytest.fixture
@@ -73,12 +85,12 @@ def denied(fn, *codes):
 
 
 def test_bucket_has_object_lock_and_versioning(clients):
-    root, _ = clients
+    _, auditor = clients
     assert (
-        root.get_object_lock_configuration(Bucket=ENV["bucket"])["ObjectLockConfiguration"]["ObjectLockEnabled"]
+        auditor.get_object_lock_configuration(Bucket=ENV["bucket"])["ObjectLockConfiguration"]["ObjectLockEnabled"]
         == "Enabled"
     )
-    assert root.get_bucket_versioning(Bucket=ENV["bucket"]).get("Status") == "Enabled"
+    assert auditor.get_bucket_versioning(Bucket=ENV["bucket"]).get("Status") == "Enabled"
 
 
 def test_auditor_writes_a_checkpoint_once_through_the_application_store(clients, prefix):
@@ -122,8 +134,11 @@ def test_auditor_cannot_reconfigure_the_bucket(clients):
     denied(lambda: auditor.delete_bucket(Bucket=ENV["bucket"]), "AccessDenied")
 
 
-def test_even_root_cannot_delete_a_locked_version(clients, prefix):
+def test_privileged_identity_cannot_delete_a_locked_version(clients, prefix):
+    """Même une identité à droits étendus (hors racine) ne supprime pas une version verrouillée en COMPLIANCE."""
     root, auditor = clients
+    if root is None:
+        pytest.skip(PRIVILEGED_REASON)
     store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=ENV["retention"], client=auditor)
     key = prefix + "000000000004.json"
     store.put_once(key, b"{}")
@@ -135,10 +150,12 @@ def test_even_root_cannot_delete_a_locked_version(clients, prefix):
     assert head["ObjectLockMode"] == "COMPLIANCE"
 
 
-def test_root_delete_marker_hides_nothing_silently(clients, prefix):
-    """La racine peut poser un marqueur de suppression (sans version) : l'objet disparaît de la liste,
+def test_privileged_delete_marker_hides_nothing_silently(clients, prefix):
+    """Une identité privilégiée peut poser un marqueur de suppression (sans version) : l'objet disparaît de la liste,
     mais la version verrouillée subsiste et le stockage signale la suppression (contrôle du vérificateur)."""
     root, auditor = clients
+    if root is None:
+        pytest.skip(PRIVILEGED_REASON)
     store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=ENV["retention"], client=auditor)
     key = prefix + "000000000005.json"
     store.put_once(key, b"{}")
@@ -172,3 +189,24 @@ def test_test_identity_cannot_write_the_production_bucket(clients, prefix):
         auditor.put_object(Bucket=ENV["prod_bucket"], Key=prefix + "sonde.json", Body=b"{}", ContentMD5=wrong_md5)
 
     denied(attempt, "AccessDenied")
+
+
+def test_test_identity_cannot_change_bucket_policy_or_lock_configuration(clients):
+    """L'identité de test ne peut pas se donner de droits : ni politique de bucket, ni configuration de verrouillage."""
+    _, auditor = clients
+    bucket = ENV["bucket"]
+    policy = (
+        '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:*",'
+        f'"Resource":["arn:aws:s3:::{bucket}","arn:aws:s3:::{bucket}/*"]}}]}}'
+    )
+    denied(lambda: auditor.put_bucket_policy(Bucket=bucket, Policy=policy), "AccessDenied")
+    lock = {"ObjectLockEnabled": "Enabled", "Rule": {"DefaultRetention": {"Mode": "GOVERNANCE", "Days": 1}}}
+    denied(
+        lambda: auditor.put_object_lock_configuration(Bucket=bucket, ObjectLockConfiguration=lock),
+        "AccessDenied",
+    )
+
+
+def test_test_identity_cannot_read_bucket_policy_of_production(clients):
+    _, auditor = clients
+    denied(lambda: auditor.get_bucket_policy(Bucket=ENV["prod_bucket"]), "AccessDenied")

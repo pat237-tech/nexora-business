@@ -269,15 +269,12 @@ services:
       NEXORA_DB_PLATFORM_PASSWORD: ${NEXORA_PLATFORM_PASSWORD:?}
       NEXORA_DB_AUDITOR_USER: nexora_auditor
       NEXORA_DB_AUDITOR_PASSWORD: ${NEXORA_AUDITOR_PASSWORD:?}
-      # Série 17 (MinIO réel) : bucket et identité DE TEST uniquement, jamais ceux de la production.
-      # La racine MinIO est nécessaire à la série (prouver qu'elle ne supprime pas une version verrouillée) ;
-      # elle a une portée globale sur le serveur : voir docs/stockage-audit-minio.md (limite assumée).
+      # Série 17 (MinIO réel) : bucket et identité DE TEST uniquement. Aucun identifiant racine ni auditeur ici.
+      # Les tests nécessitant une identité privilégiée de test sont non exécutés tant que celle-ci n'est pas fournie.
       NEXORA_MINIO_TEST_ALLOW: "yes"
       NEXORA_MINIO_TEST_ENDPOINT: http://minio:9000
       NEXORA_MINIO_TEST_BUCKET: nexora-test-checkpoints
       NEXORA_MINIO_TEST_RETENTION_DAYS: "1"
-      NEXORA_MINIO_TEST_ROOT_USER: ${MINIO_ROOT_USER:?}
-      NEXORA_MINIO_TEST_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
       NEXORA_MINIO_TEST_ACCESS_KEY: ${MINIO_TEST_ACCESS_KEY:?}
       NEXORA_MINIO_TEST_SECRET_KEY: ${MINIO_TEST_SECRET_KEY:?}
     depends_on:

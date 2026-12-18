@@ -97,8 +97,6 @@ jobs:
       NEXORA_CACHE_BACKEND: django.core.cache.backends.locmem.LocMemCache
       NEXORA_FRONTEND_URL: http://localhost:5173
       NEXORA_MINIO_TEST_ENDPOINT: http://127.0.0.1:9000
-      NEXORA_MINIO_TEST_ROOT_USER: nexora-root-ci
-      NEXORA_MINIO_TEST_ROOT_PASSWORD: ci_minio_root_pw_0123456789
       NEXORA_MINIO_TEST_BUCKET: nexora-test-checkpoints
       NEXORA_MINIO_TEST_ACCESS_KEY: nexora-test-ci
       NEXORA_MINIO_TEST_SECRET_KEY: ci_minio_test_secret_0123456789

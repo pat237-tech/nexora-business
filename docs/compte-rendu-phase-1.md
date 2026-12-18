@@ -174,3 +174,10 @@ conteneur `tests` avec `-m "not pgbouncer and not backup"`.
   isolation complète demande un serveur MinIO distinct pour les tests.
 - **Toujours ouvert pour la clôture** : exécution des workflows GitHub (aucun dépôt distant validé ; action C).
   La Phase 1 n'est **pas** déclarée terminée.
+## 12. Mise à jour du 2026-12-18 (2) : isolation MinIO
+
+- Détail, preuves positives et négatives, limites : `docs/stockage-audit-minio.md`, section 10.
+- Résultats : suite backend 247 réussis, 2 non exécutés (identité privilégiée de test absente, décision requise) ;
+  série 16 : 30 réussis ; série 17 : 10 réussis, 2 non exécutés ; falsification du journal détectée (séries 8 et 14) ;
+  `audit_verify` : intègre ; sauvegardes : intactes et vérifiées ; actionlint : voir section 11.
+- **Phase 1 non terminée** : une preuve obligatoire manque (identité privilégiée de test), et la CI GitHub n'est pas exécutée.

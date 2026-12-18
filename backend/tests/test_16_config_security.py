@@ -105,6 +105,11 @@ def test_minio_auditor_identity_is_limited_to_auditor_and_init():
     assert referencing == {"minio-init", "auditor"}
 
 
+def test_tests_service_receives_no_minio_root_credentials():
+    env_tests = SERVICES["tests"].get("environment") or {}
+    assert not any("MINIO_ROOT" in name for name in env_tests)
+
+
 def test_minio_test_identity_is_separate_from_production_and_limited_to_test_bucket():
     env_tests = SERVICES["tests"].get("environment") or {}
     assert SERVICES["tests"].get("profiles") == ["test"]

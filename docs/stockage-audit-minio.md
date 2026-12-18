@@ -69,7 +69,7 @@ Série 17, noms exacts : `test_bucket_has_object_lock_and_versioning`,
 `test_auditor_cannot_reconfigure_the_bucket`, `test_even_root_cannot_delete_a_locked_version`,
 `test_root_delete_marker_hides_nothing_silently` (ajouté ensuite).
 
-Identités : la racine (`MINIO_ROOT_*`) ne va qu'à `minio` et `minio-init`, et au service `tests` pour la série 17 seulement.
+Identités : la racine (`MINIO_ROOT_*`) ne va qu'à `minio` et `minio-init`. Depuis le 2026-12-18, le service `tests` ne reçoit plus aucun identifiant racine (section 10).
 L'identité auditeur (`MINIO_AUDITOR_*`) va à `minio-init` et `auditor` uniquement. Depuis le 2026-12-18, les tests utilisent l'identité `nexora-test` (section 7). La politique
 `infra/minio/auditor-policy.json` ne contient ni `s3:DeleteObject` ni modification de bucket.
 
@@ -90,7 +90,7 @@ L'identité auditeur (`MINIO_AUDITOR_*`) va à `minio-init` et `auditor` uniquem
 | Technique, à traiter avant production | Pas de correctifs amont ; provenance limitée au commit vérifié ; `--version` non informatif | Décision requise avant exploitation (migration ou support externe) |
 | Juridique | Licence AGPL-3.0. Usage interne non modifié : pas d'obligation de publication du code. Si le service est proposé à des tiers par le réseau avec une version modifiée, l'AGPL impose de publier ces modifications. | **Validation juridique requise** |
 | Exploitation | Clés racine et auditeur dans `.env` (local) ; à déplacer vers un coffre de secrets en production | Décision requise avant exploitation |
-| Exploitation | Le compte racine MinIO est utilisé par `minio-init`, et par le service `tests` pour la série 17 | Accepté en recette ; hors production |
+| Exploitation | Le compte racine MinIO est utilisé par `minio` et `minio-init` seulement | Accepté en recette ; hors production |
 | Reproductibilité | Image construite à partir de tags, pas d'image publiée et signée | Accepté ; à figer par un registre interne |
 
 ## 6. Procédure
@@ -131,11 +131,7 @@ La politique auditeur est **sémantiquement identique** à celle d'avant l'intro
 action par action, empreinte de référence conservée hors dépôt). Les compteurs du bucket de production sont restés à
 44 objets et 53 versions pendant les tests.
 
-**Limite assumée : la racine MinIO a une portée globale.** Le service `tests` reçoit `MINIO_ROOT_*` (en tant que
-`NEXORA_MINIO_TEST_ROOT_*`), car la série 17 prouve que même la racine ne supprime pas une version verrouillée. Dans
-ces conditions, les tests *peuvent techniquement* lire le bucket de production avec la racine. Ce risque est accepté
-pour la recette locale, et limité au profil `test`. Pour une isolation complète, il faudrait un serveur MinIO distinct
-pour les tests (option à décider, non réalisée).
+**Limite résiduelle : la racine MinIO est partagée entre production et stockage de test sur le même serveur.** Le service `tests` ne la reçoit plus. Les deux tests qui exigent une identité privilégiée de test ne sont donc pas exécutés (section 10). Une isolation complète au niveau du serveur reste une décision à prendre (serveur distinct).
 
 ## 8. Rétention du bucket de test
 
@@ -154,7 +150,111 @@ pour les tests (option à décider, non réalisée).
 
 1. Les tests n'utilisent **jamais** l'identité auditeur, ni son bucket.
 2. La rétention est plus courte en test : ne pas en déduire qu'un stockage de production peut l'être.
-3. La racine MinIO est partagée entre production et tests sur le même serveur : c'est le point à corriger avant toute
+3. La racine MinIO est partagée entre production et stockage de test sur le même serveur ; les tests ne la détiennent plus. Point à traiter avant toute
    exploitation.
 4. Les secrets de test ne doivent jamais être réutilisés en production ; ils sont générés localement et ne figurent pas
    dans le dépôt.
+## 10. Architecture définitive et preuves (2026-12-18)
+
+### 10.1 Architecture
+
+Un seul serveur MinIO (`minio`), deux espaces de stockage séparés par bucket et par identité :
+
+| Espace | Bucket | Identité | Politique | Écrit par |
+| --- | --- | --- | --- | --- |
+| Production (journal) | `nexora-audit-checkpoints` | `nexora-auditor-…` | `nexora-auditor` (lecture, écriture, pas de suppression) | `auditor` |
+| Tests | `nexora-test-checkpoints` | `nexora-test-…` | `nexora-test` (même forme, ce seul bucket) | série 17 |
+
+Les deux buckets ont le verrouillage d'objets activé et le versioning actif (vérifié par l'API S3 le 2026-12-18).
+
+Qui détient quoi :
+
+| Identifiant | Services | Accès à la production | Accès aux tests |
+| --- | --- | --- | --- |
+| Racine MinIO | `minio`, `minio-init` | oui (administration) | oui (administration) |
+| Identité auditeur | `auditor`, `minio-init` | oui (écriture, lecture) | **non** |
+| Identité de test | `minio-init`, `tests` | **non** | oui (écriture, lecture) |
+
+Le service `tests` ne reçoit **aucun identifiant racine** et **aucun identifiant auditeur**. Il est vérifié par la série 16
+(`test_tests_service_receives_no_minio_root_credentials`, `test_minio_auditor_identity_is_limited_to_auditor_and_init`).
+
+### 10.2 Preuves positives et négatives (exécutées)
+
+Sondes en ligne de commande, avec l'identité de test (`mc`) :
+
+| Contrôle | Résultat obtenu |
+| --- | --- |
+| P1 lire le bucket de test | OK |
+| P2 écrire un objet dans le bucket de test | OK |
+| N1 lire le bucket de production | refusé : « Access Denied » |
+| N2 rendre le bucket de test public (`anonymous set download`) | refusé : « Access Denied » |
+| N3 suspendre le versioning du bucket de test | refusé : « Access Denied » |
+| N4 créer une politique IAM | refusé : « Access Denied » |
+| N5 s'attacher la politique `readwrite` | refusé (code 1) ; la politique de l'identité de test reste `nexora-test` seule |
+| N6 lister les utilisateurs (administration) | refusé : « Access Denied » |
+| N7 créer un utilisateur (administration) | refusé (code 1) |
+
+Après ces sondes, aucune politique ni aucun utilisateur sonde n'existe sur le serveur.
+
+Sondes d'écriture (SDK, condensat volontairement faux : `BadDigest` si l'écriture est autorisée, `AccessDenied` sinon ;
+rien n'est écrit dans les deux cas) :
+
+| Identité → bucket | Lecture | Écriture |
+| --- | --- | --- |
+| auditeur → production | OK | autorisée (`BadDigest`) |
+| auditeur → test | refusée | refusée |
+| test → test | OK | autorisée (`BadDigest`) |
+| test → production | refusée | refusée |
+
+MinIO vérifie l'autorisation avant le condensat : un `AccessDenied` sur le bucket de test pour l'auditeur n'est donc pas
+un artefact de la sonde.
+
+### 10.3 Tests automatisés
+
+- **Suite backend complète, Docker** : 247 réussis, 2 non exécutés (`-m "not pgbouncer and not backup"`).
+- **Série 16** : 30 tests, tous réussis (dont 2 nouveaux : absence de racine dans `tests`, bucket et politique de test).
+- **Série 17** : 12 tests, 10 réussis, 2 non exécutés. Les 10 réussis incluent :
+  - écriture unique et refus d'écraser, réécriture visible, suppression refusée à l'auditeur, reconfiguration refusée ;
+  - lecture et écriture de l'identité de test sur son bucket ;
+  - refus de lecture et d'écriture sur la production pour l'identité de test ;
+  - refus de modifier la politique du bucket et la configuration de verrouillage ;
+  - refus de lire la politique du bucket de production.
+- **Non exécutés, avec motif** (`SKIPPED`, motif affiché) : `test_privileged_identity_cannot_delete_a_locked_version` et
+  `test_privileged_delete_marker_hides_nothing_silently`. Ils prouvent qu'une identité à droits étendus ne supprime pas une
+  version verrouillée, et exigent une identité privilégiée de test (`NEXORA_MINIO_TEST_PRIVILEGED_*`). Aucune n'a été
+  créée. **C'est une preuve obligatoire manquante.**
+
+### 10.4 Journal d'audit et falsification
+
+- `audit_verify` sur le journal de production : « Journal intègre », code 0. Aucune entrée modifiée.
+- Détection d'une modification frauduleuse : les tests existants (série 8 et série 14), exécutés sur la base de test
+  jetable avec le vrai stockage et le vrai vérificateur, réussissent :
+  - `test_single_modified_entry_is_detected` : une entrée modifiée sans recalcul est signalée (`hash_mismatch`,
+    `db_differs_from_checkpoint`) ;
+  - `test_fifty_entries_rewritten_with_recomputed_chain_is_detected` : cinquante entrées réécrites avec une chaîne recalculée
+    sont signalées par la comparaison externe ;
+  - `test_tampered_content_without_resigning_is_a_signature_failure`.
+  Aucune altération n'a été faite sur la base de production.
+
+### 10.5 Sauvegardes et stack
+
+- pgBackRest : `status: ok`, trois jeux présents et inchangés (`20261217-100521F` sur repo1, `20261218-141920F` sur
+  repo1, `20261218-141928F` sur repo2). `pgbackrest verify` : code 0.
+- Backend, frontend (HTTP 200), Redis (PONG), Mailpit, PostgreSQL, MinIO, auditeur, sauvegarde : tous démarrés.
+- Script de redémarrage : vérifié en simulation uniquement (aucun démarrage).
+
+### 10.6 Limites restantes
+
+1. **Identité privilégiée de test absente** : deux tests obligatoires ne sont pas exécutés (section 10.3). Décision requise :
+   autoriser la génération d'une troisième identité de test, à droits S3 étendus sur le seul bucket de test et sans droits
+   d'administration, ou accepter l'absence de cette preuve.
+2. **Racine partagée au niveau serveur** : `minio` et `minio-init` détiennent la racine, qui a une portée globale. Les tests
+   ne la détiennent plus, mais une isolation complète demanderait un serveur distinct (décision).
+3. **Accumulation dans le bucket de test** : à ce jour, 15 objets et 23 versions. Aucune expiration n'est configurée.
+   Le nettoyage est une décision à prendre.
+4. **Objets de test historiques** dans le bucket de production (préfixe `tests/`, verrouillés 30 jours) : conservés, aucun
+   objet supprimé.
+5. **Traçabilité** : la clé d'accès de test (identifiant, pas le secret) est apparue dans une sortie de journal
+   d'initialisation pendant ce travail.
+6. **CI** : le job `backend-tests` échouera sur les deux tests non exécutés, car sa règle interdit les tests ignorés. Ce
+   comportement est voulu. Le workflow n'a pas été exécuté sur GitHub.
