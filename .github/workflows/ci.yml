@@ -31,6 +31,8 @@ env:
   CI_MINIO_AUDITOR_SECRET: ci_minio_auditor_secret_0123456789
   CI_MINIO_TEST_KEY: nexora-test-ci
   CI_MINIO_TEST_SECRET: ci_minio_test_secret_0123456789
+  CI_MINIO_TEST_PRIV_KEY: nexora-test-privileged-ci
+  CI_MINIO_TEST_PRIV_SECRET: ci_minio_test_priv_secret_0123456789
   CI_DJANGO_SECRET: ci-secret-key-not-used-anywhere-else-0123456789abcdef
 
 jobs:
@@ -100,6 +102,8 @@ jobs:
       NEXORA_MINIO_TEST_BUCKET: nexora-test-checkpoints
       NEXORA_MINIO_TEST_ACCESS_KEY: nexora-test-ci
       NEXORA_MINIO_TEST_SECRET_KEY: ci_minio_test_secret_0123456789
+      NEXORA_MINIO_TEST_PRIVILEGED_ACCESS_KEY: nexora-test-privileged-ci
+      NEXORA_MINIO_TEST_PRIVILEGED_SECRET_KEY: ci_minio_test_priv_secret_0123456789
       NEXORA_MINIO_TEST_ALLOW: "yes"
     steps:
       - uses: actions/checkout@v4
@@ -131,7 +135,7 @@ jobs:
           docker run --rm --network host \
             -e MINIO_ENDPOINT=http://127.0.0.1:9000 -e INIT_DIR=/init \
             -e MINIO_ROOT_USER=nexora-root-ci -e MINIO_ROOT_PASSWORD -e MINIO_AUDITOR_ACCESS_KEY -e MINIO_AUDITOR_SECRET_KEY \
-            -e MINIO_TEST_ACCESS_KEY -e MINIO_TEST_SECRET_KEY \
+            -e MINIO_TEST_ACCESS_KEY -e MINIO_TEST_SECRET_KEY -e MINIO_TEST_PRIV_ACCESS_KEY -e MINIO_TEST_PRIV_SECRET_KEY \
             -v "$PWD/infra/minio:/init:ro" --entrypoint sh nexora-business-minio /init/init-minio.sh
         env:
           CI_MINIO_ROOT_PW: ${{ env.CI_MINIO_ROOT_PW }}
@@ -142,6 +146,8 @@ jobs:
           MINIO_AUDITOR_SECRET_KEY: ${{ env.CI_MINIO_AUDITOR_SECRET }}
           MINIO_TEST_ACCESS_KEY: ${{ env.CI_MINIO_TEST_KEY }}
           MINIO_TEST_SECRET_KEY: ${{ env.CI_MINIO_TEST_SECRET }}
+          MINIO_TEST_PRIV_ACCESS_KEY: ${{ env.CI_MINIO_TEST_PRIV_KEY }}
+          MINIO_TEST_PRIV_SECRET_KEY: ${{ env.CI_MINIO_TEST_PRIV_SECRET }}
       - name: Dépendances (empreintes vérifiées)
         working-directory: backend
         run: |
@@ -331,6 +337,8 @@ jobs:
             echo "MINIO_AUDITOR_SECRET_KEY=$(openssl rand -hex 16)"
             echo "MINIO_TEST_ACCESS_KEY=nexora-test-ci"
             echo "MINIO_TEST_SECRET_KEY=$(openssl rand -hex 16)"
+            echo "MINIO_TEST_PRIV_ACCESS_KEY=nexora-test-privileged-ci"
+            echo "MINIO_TEST_PRIV_SECRET_KEY=$(openssl rand -hex 16)"
           } > .env
       - name: Validation de la configuration Compose
         run: |

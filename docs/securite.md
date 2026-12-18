@@ -45,6 +45,7 @@ Chaque mesure indique la série de tests qui la vérifie (voir [compte rendu](co
 | Racine MinIO | `minio`, `minio-init` ; profil `tests` (série 17, portée globale : voir `stockage-audit-minio.md`, section 7) |
 | Identité MinIO auditeur (production) | `auditor`, `minio-init` ; jamais `tests` |
 | Identité MinIO de test (`nexora-test`, bucket de test uniquement) | `minio-init`, profil `tests` |
+| Identité MinIO privilégiée de test (`nexora-test-privileged`, bucket de test seul, sans administration) | `minio-init`, profil `tests` |
 | Phrase de chiffrement des sauvegardes | `db`, `backup` |
 
 Ces règles sont vérifiées par la série 16 (lecture statique de `docker-compose.yml`). Elles doivent aussi être

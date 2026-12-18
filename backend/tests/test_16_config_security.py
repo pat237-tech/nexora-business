@@ -158,7 +158,8 @@ def test_minio_init_creates_identity_with_policy_and_verifies_it():
     script = (REPO / "infra" / "minio" / "init-minio.sh").read_text(encoding="utf-8")
     assert "--with-lock" in script
     assert "mc admin policy create" in script and "auditor-policy.json" in script
-    assert "grep -q" in script  # la politique est vérifiée, pas seulement envoyée
+    # Politique vérifiée sur la ligne « PolicyName » exacte (pas par sous-chaîne : la clé d'accès la contient).
+    assert "has_policy" in script and "PolicyName:" in script
 
 
 # ------------------------------------------------------------------ secrets dans le fichier
@@ -329,3 +330,31 @@ def test_production_accepts_the_default_or_stricter_throttle_limits():
         ).returncode
         == 0
     )
+
+
+def test_minio_privileged_test_identity_is_limited_to_init_and_tests():
+    referencing = {s for s in SERVICES if "MINIO_TEST_PRIV_SECRET_KEY" in str(SERVICES[s].get("environment") or {})}
+    assert referencing == {"minio-init", "tests"}
+    assert SERVICES["tests"].get("profiles") == ["test"]
+    env_tests = SERVICES["tests"].get("environment") or {}
+    assert env_tests.get("NEXORA_MINIO_TEST_PRIVILEGED_SECRET_KEY") == "${MINIO_TEST_PRIV_SECRET_KEY:?}"
+    # Ni racine ni identifiant MinIO auditeur (le rôle PostgreSQL auditeur reste légitime).
+    assert not any("MINIO_ROOT" in name or ("MINIO" in name and "AUDITOR" in name) for name in env_tests)
+
+
+def test_test_privileged_policy_is_bucket_scoped_without_configuration_or_admin():
+    policy = json.loads((REPO / "infra" / "minio" / "test-privileged-policy.json").read_text(encoding="utf-8"))
+    resources = {r for st in policy["Statement"] for r in st["Resource"]}
+    assert resources and all("nexora-test-checkpoints" in r for r in resources)
+    assert not any("nexora-audit-checkpoints" in r for r in resources)
+    actions = {a for st in policy["Statement"] for a in st["Action"]}
+    forbidden = {
+        "s3:DeleteBucket",
+        "s3:PutBucketPolicy",
+        "s3:PutBucketVersioning",
+        "s3:PutBucketObjectLockConfiguration",
+        "s3:PutBucketAcl",
+        "s3:PutBucketAnonymous",
+    }
+    assert not (actions & forbidden)
+    assert not any(a.startswith("admin:") or a == "s3:*" or a.endswith(":*") for a in actions)

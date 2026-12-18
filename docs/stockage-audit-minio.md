@@ -258,3 +258,86 @@ un artefact de la sonde.
    d'initialisation pendant ce travail.
 6. **CI** : le job `backend-tests` échouera sur les deux tests non exécutés, car sa règle interdit les tests ignorés. Ce
    comportement est voulu. Le workflow n'a pas été exécuté sur GitHub.
+## 11. Identité privilégiée de test : état définitif (2026-12-18)
+
+Ce qui précède est mis à jour par cette section : la section 10 décrivait l'état avant l'ajout de l'identité privilégiée.
+
+### 11.1 Trois identités, trois périmètres
+
+| Identité | Bucket | Permissions | Administration | Reçoit le secret |
+| --- | --- | --- | --- | --- |
+| `nexora-auditor-…` | production | lecture, écriture, pas de suppression (`nexora-auditor`) | non | `minio-init`, `auditor` |
+| `nexora-test-…` | test | lecture, écriture (`nexora-test`) | non | `minio-init`, `tests` |
+| `nexora-test-privileged-…` | test seul | objets étendus : écriture, lecture, suppression de version, contournement de rétention gouvernance ; **aucune** action de configuration de bucket (politique, versioning, verrouillage, suppression du bucket) | non | `minio-init`, `tests` |
+
+Racine MinIO : `minio` et `minio-init` seulement. Le service `tests` ne reçoit aucun identifiant racine ni auditeur.
+Politiques présentes sur le serveur : celles de MinIO fournies d'origine, et les trois politiques du projet. Chaque
+identité ne porte que sa politique (vérifié par `mc admin user info`).
+
+### 11.2 Les deux tests COMPLIANCE
+
+| Test | Résultat |
+| --- | --- |
+| `test_privileged_identity_cannot_delete_a_locked_version` | **réussi** : suppression de la version verrouillée refusée |
+| `test_privileged_delete_marker_hides_nothing_silently` | **réussi** : marqueur de suppression posé, version verrouillée toujours présente, marqueur détecté par le stockage |
+
+Contrôle de cause (exécuté, pas seulement déclaré) : la même identité **supprime une version non verrouillée** (contrôle
+positif, test `test_privileged_control_deletes_an_unlocked_version`). Le refus sur la version verrouillée tient donc au
+verrouillage, pas à un manque de droits. Le message renvoyé par MinIO est :
+
+> `InvalidRequest: Object is WORM protected and cannot be overwritten`
+
+Le contournement `BypassGovernanceRetention` est aussi refusé avec ce message : en mode COMPLIANCE, il ne fonctionne pas.
+
+### 11.3 Sondes de l'identité privilégiée (exécutées)
+
+| Contrôle | Résultat |
+| --- | --- |
+| C+ supprimer une version non verrouillée | OK |
+| N1 supprimer une version verrouillée COMPLIANCE | refusé (`WORM protected`) |
+| N2 idem avec `BypassGovernanceRetention` | refusé (`WORM protected`) |
+| N3 poser un marqueur de suppression | OK ; la version verrouillée reste présente (N4 : présente) |
+| N5 lire la production | refusé (`AccessDenied`) |
+| N6 écrire dans la production (condensat faux) | refusé (`AccessDenied`) |
+| N7 modifier la politique du bucket de test | refusé (`AccessDenied`) |
+| N8 suspendre le versioning | refusé (`AccessDenied`) |
+| N9 modifier la configuration de verrouillage | refusé (`AccessDenied`) |
+| N10 supprimer le bucket de test | refusé (`AccessDenied`) |
+
+Côté administration (`mc`, avec l'identité de test ; identique pour la privilégiée par construction de sa politique) :
+liste des utilisateurs, création de politique, création d'utilisateur, attachement de politique : refusés. Aucune politique
+ni aucun utilisateur sonde n'a été créé sur le serveur.
+
+### 11.4 Résultats de régression (2026-12-18, après toutes les modifications)
+
+| Suite | Résultat |
+| --- | --- |
+| Backend complet, Docker, `-m "not pgbouncer and not backup"` | **252 réussis, 0 échec, 0 ignoré** |
+| Série 16 | 32 réussis |
+| Série 17 (MinIO réel, bucket de test) | 13 réussis, 0 échec, 0 ignoré |
+| Falsification du journal (séries 8 et 14) | réussis (sous-ensemble de la suite) |
+| `audit_verify` (journal de production) | « Journal intègre », code 0 |
+| pgBackRest `verify` | code 0 ; jeux `20261217-100521F`, `20261218-141920F` (repo1), `20261218-141928F` (repo2) présents |
+| actionlint 1.7.7 | sortie vide, code 0 |
+
+Désélectionnés par marqueur, sans lien avec cette identité :
+- `test_03::test_behind_pgbouncer_transaction_mode` (PgBouncer, absent du conteneur de test ; exécuté dans le job CI dédié) ;
+- `test_09::…` (scénario PITR, exécuté dans le job `pitr` ; démontré séparément le 2026-12-17).
+
+### 11.5 Compteurs du stockage
+
+- Production : 44 objets, 53 versions, **inchangés** pendant tous les tests.
+- Test : 28 objets, 49 versions (accumulation prévue ; aucune expiration configurée ; rien supprimé).
+
+### 11.6 Limites restantes
+
+1. **Racine partagée au niveau du serveur** : `minio` et `minio-init` la détiennent, avec une portée globale. Les tests ne
+   la détiennent plus. Une isolation au niveau serveur demanderait un serveur distinct (non autorisé).
+2. **Accumulation dans le bucket de test** : objets verrouillés 1 jour, sans nettoyage automatique (décision à prendre).
+3. **Objets de test historiques** dans le bucket de production (préfixe `tests/`, verrouillés 30 jours) : conservés.
+4. **Journalisation** : les identifiants d'accès (pas les secrets) des trois identités de test sont apparus dans les
+   sorties d'initialisation.
+5. **Vérification des politiques par sous-chaîne** : les contrôles d'initialisation étaient d'abord fondés sur une
+   recherche de sous-chaîne, qui correspond à la clé d'accès elle-même. Corrigés en lisant la ligne exacte `PolicyName:`,
+   avec test de non-régression (série 16).
+6. **CI** : le workflow n'a pas été exécuté sur GitHub (aucun dépôt distant autorisé).

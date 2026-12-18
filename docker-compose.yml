@@ -202,6 +202,8 @@ services:
       MINIO_AUDITOR_SECRET_KEY: ${MINIO_AUDITOR_SECRET_KEY:?}
       MINIO_TEST_ACCESS_KEY: ${MINIO_TEST_ACCESS_KEY:?}
       MINIO_TEST_SECRET_KEY: ${MINIO_TEST_SECRET_KEY:?}
+      MINIO_TEST_PRIV_ACCESS_KEY: ${MINIO_TEST_PRIV_ACCESS_KEY:?}
+      MINIO_TEST_PRIV_SECRET_KEY: ${MINIO_TEST_PRIV_SECRET_KEY:?}
     volumes:
       - ./infra/minio:/init:ro
 
@@ -277,6 +279,9 @@ services:
       NEXORA_MINIO_TEST_RETENTION_DAYS: "1"
       NEXORA_MINIO_TEST_ACCESS_KEY: ${MINIO_TEST_ACCESS_KEY:?}
       NEXORA_MINIO_TEST_SECRET_KEY: ${MINIO_TEST_SECRET_KEY:?}
+      # Identité privilégiée de test (bucket de test seul, sans administration) : pour les deux tests COMPLIANCE.
+      NEXORA_MINIO_TEST_PRIVILEGED_ACCESS_KEY: ${MINIO_TEST_PRIV_ACCESS_KEY:?}
+      NEXORA_MINIO_TEST_PRIVILEGED_SECRET_KEY: ${MINIO_TEST_PRIV_SECRET_KEY:?}
     depends_on:
       db:
         condition: service_healthy

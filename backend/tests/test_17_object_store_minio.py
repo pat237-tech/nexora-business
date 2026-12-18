@@ -210,3 +210,16 @@ def test_test_identity_cannot_change_bucket_policy_or_lock_configuration(clients
 def test_test_identity_cannot_read_bucket_policy_of_production(clients):
     _, auditor = clients
     denied(lambda: auditor.get_bucket_policy(Bucket=ENV["prod_bucket"]), "AccessDenied")
+
+
+def test_privileged_control_deletes_an_unlocked_version(clients, prefix):
+    """Contrôle positif : sans verrou, l'identité privilégiée supprime une version. Le refus des deux tests COMPLIANCE
+    tient donc bien au verrouillage, et non à un manque de droits."""
+    root, _ = clients
+    if root is None:
+        pytest.skip(PRIVILEGED_REASON)
+    key = prefix + "000000000006.json"
+    version = root.put_object(Bucket=ENV["bucket"], Key=key, Body=b"{}")["VersionId"]
+    root.delete_object(Bucket=ENV["bucket"], Key=key, VersionId=version)
+    listing = root.list_object_versions(Bucket=ENV["bucket"], Prefix=key)
+    assert not any(v["VersionId"] == version for v in listing.get("Versions", []))
