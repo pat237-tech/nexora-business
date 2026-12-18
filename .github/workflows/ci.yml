@@ -9,8 +9,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, validation/phase-1-2026-12-17]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
