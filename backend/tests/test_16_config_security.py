@@ -100,10 +100,32 @@ def test_minio_root_credentials_only_reach_minio_services():
 
 
 def test_minio_auditor_identity_is_limited_to_auditor_and_init():
+    # L'identité auditeur de PRODUCTION n'atteint jamais le service « tests ».
     referencing = {s for s in SERVICES if "MINIO_AUDITOR_SECRET_KEY" in str(SERVICES[s].get("environment") or {})}
-    # « tests » reçoit l'identité auditeur pour la série 17 seulement ; il n'existe que sous le profil « test ».
-    assert referencing == {"minio-init", "auditor", "tests"}
+    assert referencing == {"minio-init", "auditor"}
+
+
+def test_minio_test_identity_is_separate_from_production_and_limited_to_test_bucket():
+    env_tests = SERVICES["tests"].get("environment") or {}
     assert SERVICES["tests"].get("profiles") == ["test"]
+    # Bucket et identité de test : seuls « minio-init » (création) et « tests » (série 17) les reçoivent.
+    referencing = {s for s in SERVICES if "MINIO_TEST_SECRET_KEY" in str(SERVICES[s].get("environment") or {})}
+    assert referencing == {"minio-init", "tests"}
+    assert env_tests.get("NEXORA_MINIO_TEST_BUCKET") == "nexora-test-checkpoints"
+    assert "nexora-audit-checkpoints" not in str(env_tests)
+    # Le secret de test n'est jamais le secret auditeur.
+    assert env_tests.get("NEXORA_MINIO_TEST_SECRET_KEY") == "${MINIO_TEST_SECRET_KEY:?}"
+    assert env_tests.get("NEXORA_MINIO_TEST_ACCESS_KEY") == "${MINIO_TEST_ACCESS_KEY:?}"
+
+
+def test_test_policy_targets_only_the_test_bucket():
+    policy = json.loads((REPO / "infra" / "minio" / "test-policy.json").read_text(encoding="utf-8"))
+    resources = {r for st in policy["Statement"] for r in st["Resource"]}
+    assert resources and all("nexora-test-checkpoints" in r for r in resources)
+    assert not any("nexora-audit-checkpoints" in r for r in resources)
+    actions = {a for st in policy["Statement"] for a in st["Action"]}
+    assert "s3:DeleteObject" not in actions and "s3:DeleteBucket" not in actions
+    assert "s3:PutBucketVersioning" not in actions and "s3:PutBucketObjectLockConfiguration" not in actions
 
 
 def test_auditor_minio_policy_cannot_delete_or_change_bucket():

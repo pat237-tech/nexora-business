@@ -24,9 +24,13 @@ ENV = {
     "endpoint": os.environ.get("NEXORA_MINIO_TEST_ENDPOINT", ""),
     "root_user": os.environ.get("NEXORA_MINIO_TEST_ROOT_USER", ""),
     "root_password": os.environ.get("NEXORA_MINIO_TEST_ROOT_PASSWORD", ""),
-    "auditor_key": os.environ.get("NEXORA_MINIO_TEST_AUDITOR_ACCESS_KEY", ""),
-    "auditor_secret": os.environ.get("NEXORA_MINIO_TEST_AUDITOR_SECRET_KEY", ""),
-    "bucket": os.environ.get("NEXORA_MINIO_TEST_BUCKET", "nexora-audit-checkpoints"),
+    # Identité DE TEST (« nexora-test ») : elle écrit dans le bucket de test uniquement.
+    "auditor_key": os.environ.get("NEXORA_MINIO_TEST_ACCESS_KEY", ""),
+    "auditor_secret": os.environ.get("NEXORA_MINIO_TEST_SECRET_KEY", ""),
+    "bucket": os.environ.get("NEXORA_MINIO_TEST_BUCKET", "nexora-test-checkpoints"),
+    # Bucket de PRODUCTION (journal d'audit) : les tests ne doivent jamais y écrire ni y lire.
+    "prod_bucket": "nexora-audit-checkpoints",
+    "retention": int(os.environ.get("NEXORA_MINIO_TEST_RETENTION_DAYS", "1")),
 }
 
 pytestmark = [
@@ -79,7 +83,7 @@ def test_bucket_has_object_lock_and_versioning(clients):
 
 def test_auditor_writes_a_checkpoint_once_through_the_application_store(clients, prefix):
     _, auditor = clients
-    store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=30, client=auditor)
+    store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=ENV["retention"], client=auditor)
     key = prefix + "000000000001.json"
     store.put_once(key, b'{"doc":{}}')
     assert store.get(key) == b'{"doc":{}}'
@@ -92,7 +96,7 @@ def test_a_raw_overwrite_creates_a_visible_second_version(clients, prefix):
     """Une réécriture directe est possible pour l'identité auditeur (PutObject) : elle n'est pas silencieuse.
     Le vérificateur compte les versions et signale tout point de contrôle réécrit."""
     _, auditor = clients
-    store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=30, client=auditor)
+    store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=ENV["retention"], client=auditor)
     key = prefix + "000000000002.json"
     store.put_once(key, b'{"doc":"original"}')
     auditor.put_object(Bucket=ENV["bucket"], Key=key, Body=b'{"doc":"reecrit"}')
@@ -101,7 +105,7 @@ def test_a_raw_overwrite_creates_a_visible_second_version(clients, prefix):
 
 def test_auditor_cannot_delete_checkpoints(clients, prefix):
     _, auditor = clients
-    store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=30, client=auditor)
+    store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=ENV["retention"], client=auditor)
     key = prefix + "000000000003.json"
     store.put_once(key, b"{}")
     with pytest.raises(DeletionRefused):
@@ -120,7 +124,7 @@ def test_auditor_cannot_reconfigure_the_bucket(clients):
 
 def test_even_root_cannot_delete_a_locked_version(clients, prefix):
     root, auditor = clients
-    store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=30, client=auditor)
+    store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=ENV["retention"], client=auditor)
     key = prefix + "000000000004.json"
     store.put_once(key, b"{}")
     version = root.list_object_versions(Bucket=ENV["bucket"], Prefix=key)["Versions"][0]["VersionId"]
@@ -135,10 +139,36 @@ def test_root_delete_marker_hides_nothing_silently(clients, prefix):
     """La racine peut poser un marqueur de suppression (sans version) : l'objet disparaît de la liste,
     mais la version verrouillée subsiste et le stockage signale la suppression (contrôle du vérificateur)."""
     root, auditor = clients
-    store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=30, client=auditor)
+    store = S3Store(ENV["bucket"], endpoint_url=ENV["endpoint"], retention_days=ENV["retention"], client=auditor)
     key = prefix + "000000000005.json"
     store.put_once(key, b"{}")
     root.delete_object(Bucket=ENV["bucket"], Key=key)  # sans VersionId : marqueur de suppression
     assert key not in store.list(prefix)
     assert key in store.deleted_keys(prefix)
     assert store.version_count(key) == 1  # la version verrouillée subsiste
+
+
+def test_test_bucket_is_not_the_production_bucket():
+    assert ENV["bucket"] != ENV["prod_bucket"]
+
+
+def test_test_identity_cannot_list_or_read_the_production_bucket(clients):
+    """L'identité de test n'a aucun droit sur le bucket de production (lecture refusée)."""
+    _, auditor = clients
+    denied(lambda: auditor.list_objects_v2(Bucket=ENV["prod_bucket"], MaxKeys=1), "AccessDenied")
+    denied(lambda: auditor.list_object_versions(Bucket=ENV["prod_bucket"], MaxKeys=1), "AccessDenied")
+
+
+def test_test_identity_cannot_write_the_production_bucket(clients, prefix):
+    """Sonde sans écriture : un condensat volontairement faux. Si l'écriture était autorisée, MinIO
+    refuserait pour mauvais condensat (BadDigest) et rien ne serait écrit. Un refus d'accès est attendu."""
+    import base64
+    import hashlib
+
+    _, auditor = clients
+    wrong_md5 = base64.b64encode(hashlib.md5(b"autre contenu").digest()).decode()
+
+    def attempt():
+        auditor.put_object(Bucket=ENV["prod_bucket"], Key=prefix + "sonde.json", Body=b"{}", ContentMD5=wrong_md5)
+
+    denied(attempt, "AccessDenied")

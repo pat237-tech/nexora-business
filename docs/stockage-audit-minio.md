@@ -70,7 +70,7 @@ Série 17, noms exacts : `test_bucket_has_object_lock_and_versioning`,
 `test_root_delete_marker_hides_nothing_silently` (ajouté ensuite).
 
 Identités : la racine (`MINIO_ROOT_*`) ne va qu'à `minio` et `minio-init`, et au service `tests` pour la série 17 seulement.
-L'identité auditeur (`MINIO_AUDITOR_*`) va à `minio-init`, `auditor` et `tests` (profil `test`). La politique
+L'identité auditeur (`MINIO_AUDITOR_*`) va à `minio-init` et `auditor` uniquement. Depuis le 2026-12-18, les tests utilisent l'identité `nexora-test` (section 7). La politique
 `infra/minio/auditor-policy.json` ne contient ni `s3:DeleteObject` ni modification de bucket.
 
 ## 4. Statut de maintenance
@@ -103,3 +103,58 @@ docker compose --profile test run --rm tests pytest -q tests/test_17_object_stor
 
 Le bucket `nexora-audit-checkpoints` est créé avec verrouillage d'objets (Object Lock) et versioning. Les points de
 contrôle sont déposés par `auditor` avec l'identité `MINIO_AUDITOR_*`.
+
+## 7. Isolation production / tests (2026-12-18)
+
+| Élément | Production | Tests |
+| --- | --- | --- |
+| Bucket | `nexora-audit-checkpoints` | `nexora-test-checkpoints` (variable `NEXORA_MINIO_TEST_BUCKET`) |
+| Identité | `nexora-auditor` (access key dans `MINIO_AUDITOR_ACCESS_KEY`) | `nexora-test` (access key dans `MINIO_TEST_ACCESS_KEY`) |
+| Politique | `infra/minio/auditor-policy.json` (inchangée) | `infra/minio/test-policy.json` (même forme, bucket de test uniquement) |
+| Verrouillage | Object Lock, mode COMPLIANCE | Object Lock, mode COMPLIANCE (identique) |
+| Rétention des objets | 3650 jours (`NEXORA_AUDIT_S3_RETENTION_DAYS`) | 1 jour (`NEXORA_MINIO_TEST_RETENTION_DAYS`) |
+| Écrit par | service `auditor`, toutes les 15 min | série 17 uniquement |
+| Secrets | `.env` : `MINIO_AUDITOR_*` | `.env` : `MINIO_TEST_*` (générés, distincts) |
+| Reçoivent le secret | `minio-init`, `auditor` | `minio-init`, `tests` (profil test) |
+
+**Permissions, mesurées le 2026-12-18** (sondes sans écriture : un condensat faux donne `BadDigest` si l'écriture
+est autorisée, `AccessDenied` si elle est refusée ; rien n'est écrit dans les deux cas) :
+
+| Identité → bucket | Lecture | Écriture |
+| --- | --- | --- |
+| auditeur → production | OK | autorisée (`BadDigest`) |
+| auditeur → test | refusée | refusée |
+| test → test | OK | autorisée (`BadDigest`) |
+| test → production | refusée | refusée |
+
+La politique auditeur est **sémantiquement identique** à celle d'avant l'introduction du bucket de test (comparée
+action par action, empreinte de référence conservée hors dépôt). Les compteurs du bucket de production sont restés à
+44 objets et 53 versions pendant les tests.
+
+**Limite assumée : la racine MinIO a une portée globale.** Le service `tests` reçoit `MINIO_ROOT_*` (en tant que
+`NEXORA_MINIO_TEST_ROOT_*`), car la série 17 prouve que même la racine ne supprime pas une version verrouillée. Dans
+ces conditions, les tests *peuvent techniquement* lire le bucket de production avec la racine. Ce risque est accepté
+pour la recette locale, et limité au profil `test`. Pour une isolation complète, il faudrait un serveur MinIO distinct
+pour les tests (option à décider, non réalisée).
+
+## 8. Rétention du bucket de test
+
+- **Pourquoi 1 jour et non 30.** Le verrouillage COMPLIANCE est conservé : la série prouve toujours qu'une version
+  verrouillée ne peut être supprimée, même par la racine, pendant la durée du test. Une rétention plus courte suffit
+  pour cette preuve, et limite l'accumulation.
+- **Accumulation résiduelle.** Chaque exécution ajoute quelques objets (4 courants et 7 versions à ce jour). Après
+  expiration, ils restent dans le bucket : aucune règle d'expiration n'est configurée, et aucun objet n'a été supprimé.
+- **Nettoyage (non implémenté).** Une suppression des objets de test expirés, réalisée par la racine sur le seul bucket
+  de test, est possible après expiration. Elle n'est pas automatisée : elle demande une décision explicite.
+- **Objets historiques de production.** Les objets de test écrits avant cette séparation (préfixe `tests/`, verrouillés
+  30 jours) restent dans `nexora-audit-checkpoints` jusqu'à leur expiration. Ils n'affectent pas la vérification du
+  journal, qui ne lit que son propre préfixe. Aucun objet n'a été supprimé.
+
+## 9. Différences à retenir entre production et tests
+
+1. Les tests n'utilisent **jamais** l'identité auditeur, ni son bucket.
+2. La rétention est plus courte en test : ne pas en déduire qu'un stockage de production peut l'être.
+3. La racine MinIO est partagée entre production et tests sur le même serveur : c'est le point à corriger avant toute
+   exploitation.
+4. Les secrets de test ne doivent jamais être réutilisés en production ; ils sont générés localement et ne figurent pas
+   dans le dépôt.

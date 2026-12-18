@@ -155,3 +155,22 @@ conteneur `tests` avec `-m "not pgbouncer and not backup"`.
 - `main` inchangé (`d042b68`). Branche de sauvegarde `backup/avant-correction-phase1` conservée.
 - Aucun push, aucune fusion, aucun déploiement, aucune publication.
 - Fichiers hors dépôt intacts (section 6, action D). Aucun secret affiché ni copié dans le dépôt.
+
+## 11. Mise à jour du 2026-12-18 : isolation des tests MinIO
+
+- **Bucket et identité de test séparés** : `nexora-test-checkpoints`, identité `nexora-test`, politique dédiée
+  (`infra/minio/test-policy.json`). Secrets de test générés par le générateur cryptographique du système, écrits dans
+  `.env` (ignoré par Git), jamais affichés.
+- **Permissions mesurées** (sondes sans écriture) : l'identité auditeur lit la production et ne voit pas le bucket de
+  test ; l'identité de test voit le bucket de test et ne voit pas la production. Politique auditeur inchangée
+  (identique sémantiquement à la référence).
+- **Série 16** : 29 réussis. **Série 17** : 10 réussis, dont 3 nouveaux tests d'isolation.
+- **Suite complète** : 246 réussis, 0 échec (`-m "not pgbouncer and not backup"`).
+- **Journal** : `audit_verify` « Journal intègre », code 0. Compteurs du bucket de production inchangés (44 objets,
+  53 versions).
+- **actionlint 1.7.7** : sortie vide, code 0.
+- **Rétention de test** : 1 jour, mode COMPLIANCE conservé (`stockage-audit-minio.md`, sections 7 et 8).
+- **Limite toujours ouverte** : la racine MinIO, nécessaire à la série 17, a une portée globale sur le serveur. Une
+  isolation complète demande un serveur MinIO distinct pour les tests.
+- **Toujours ouvert pour la clôture** : exécution des workflows GitHub (aucun dépôt distant validé ; action C).
+  La Phase 1 n'est **pas** déclarée terminée.

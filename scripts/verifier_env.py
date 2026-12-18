@@ -23,10 +23,12 @@ REQUIRED_SECRETS = [
     "MINIO_ROOT_PASSWORD",
     "MINIO_AUDITOR_ACCESS_KEY",
     "MINIO_AUDITOR_SECRET_KEY",
+    "MINIO_TEST_ACCESS_KEY",
+    "MINIO_TEST_SECRET_KEY",
 ]
 MIN_LENGTH = 16
 EXAMPLE_VALUE = "changer-moi"
-IDENTIFIERS = {"MINIO_ROOT_USER", "MINIO_AUDITOR_ACCESS_KEY"}  # noms d'utilisateur, pas des secrets
+IDENTIFIERS = {"MINIO_ROOT_USER", "MINIO_AUDITOR_ACCESS_KEY", "MINIO_TEST_ACCESS_KEY"}  # noms d'utilisateur, pas des secrets
 
 
 def parse(path: Path) -> dict[str, str]:
