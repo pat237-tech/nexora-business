@@ -359,11 +359,12 @@ jobs:
             if [ "$status" != "0" ]; then echo "$1 a échoué (code $status)"; docker compose logs "$1"; exit 1; fi
           }
           docker compose up -d --wait db
-          run_once migrate
-          # Comme dans docs/installation.md : le service backup crée le dépôt pgBackRest (stanza) utilisé par l'archivage WAL de db.
+          # Le dépôt pgBackRest (stanza) doit exister AVANT toute écriture de WAL : sinon l'archiveur de db est tué (signal 3)
+          # et PostgreSQL entre en récupération en boucle. Même ordre que docs/installation.md.
           docker compose up -d --wait backup
           for _ in $(seq 1 30); do docker compose exec -T -u postgres backup pgbackrest --stanza=nexora check >/dev/null 2>&1 && break; sleep 2; done
           docker compose exec -T -u postgres backup pgbackrest --stanza=nexora check
+          run_once migrate
           docker compose up -d --wait backend minio
           run_once minio-init
           docker compose ps
