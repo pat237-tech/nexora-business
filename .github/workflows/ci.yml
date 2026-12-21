@@ -358,6 +358,10 @@ jobs:
             status=$(docker wait "$cid")
             if [ "$status" != "0" ]; then echo "$1 a échoué (code $status)"; docker compose logs "$1"; exit 1; fi
           }
+          # Dépôt hors ligne (second dépôt pgBackRest) : monté depuis ./var/backup-offline. Absent du dépôt Git (var/ est ignoré),
+          # Docker le créerait en root:root 755 et postgres ne pourrait pas y écrire. On le prépare accessible en écriture,
+          # comme sur le poste de développement.
+          install -d -m 0777 var/backup-offline
           docker compose up -d --wait db
           # Le dépôt pgBackRest (stanza) doit exister AVANT toute écriture de WAL : sinon l'archiveur de db est tué (signal 3)
           # et PostgreSQL entre en récupération en boucle. Même ordre que docs/installation.md.
