@@ -192,13 +192,11 @@ jobs:
           /usr/lib/postgresql/18/bin/postgres --version
           pgbackrest version
       - name: Scénario PITR (échoue si pgBackRest ou PostgreSQL 18 manquent)
-        env:
-          NEXORA_RUN_BACKUP_SCENARIO: "1"
-          SCENARIO_DIR: /tmp/nexora-scenario
-          PGBIN: /usr/lib/postgresql/18/bin
         run: |
           set -o pipefail
-          bash infra/backup/scenario-pitr.sh | tee "$RUNNER_TEMP/pitr-proces-verbal.txt"
+          # Le scénario crée une base temporaire dont le seul rôle est « postgres » : il doit être lancé sous ce compte.
+          install -m 0755 infra/backup/scenario-pitr.sh /tmp/pitr-scenario.sh
+          sudo -u postgres env NEXORA_RUN_BACKUP_SCENARIO=1 SCENARIO_DIR=/tmp/nexora-scenario PGBIN=/usr/lib/postgresql/18/bin bash /tmp/pitr-scenario.sh | tee "$RUNNER_TEMP/pitr-proces-verbal.txt"
           grep -q "Résultat global : CONFORME" "$RUNNER_TEMP/pitr-proces-verbal.txt"
       - name: Procès-verbal (artefact)
         if: always()
@@ -375,11 +373,11 @@ jobs:
         run: |
           set -o pipefail
           docker compose --profile test run --rm tests pytest -q -rfE -m "not pgbouncer and not backup" 2>&1 | tee "$RUNNER_TEMP/stack-tests.txt"
-      - name: Tests en échec (annotations lisibles dans l'interface)
+      - name: Diagnostic des échecs de la pile (annotations regroupées)
         if: failure()
         run: |
-          grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/stack-tests.txt" | head -n 30 | while IFS= read -r line; do echo "::error title=Test en échec (pile)::$line"; done
-          tail -n 25 "$RUNNER_TEMP/stack-tests.txt" | while IFS= read -r line; do echo "::error title=Fin de la sortie pytest::$line"; done
+          grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/stack-tests.txt" | sort | uniq -c | sort -rn | head -n 4 | while IFS= read -r line; do echo "::error title=Test en échec::$line"; done
+          grep -E '[A-Za-z_.]*(Error|Exception)(:|$)' "$RUNNER_TEMP/stack-tests.txt" | sed 's/^ *//' | sort | uniq -c | sort -rn | head -n 5 | while IFS= read -r line; do echo "::error title=Exception::$line"; done
       - name: Arrêt et journaux
         if: always()
         run: docker compose logs --no-color > "$RUNNER_TEMP/compose.log" 2>&1 || true
