@@ -360,6 +360,10 @@ jobs:
           }
           docker compose up -d --wait db
           run_once migrate
+          # Comme dans docs/installation.md : le service backup crée le dépôt pgBackRest (stanza) utilisé par l'archivage WAL de db.
+          docker compose up -d --wait backup
+          for _ in $(seq 1 30); do docker compose exec -T -u postgres backup pgbackrest --stanza=nexora check >/dev/null 2>&1 && break; sleep 2; done
+          docker compose exec -T -u postgres backup pgbackrest --stanza=nexora check
           docker compose up -d --wait backend minio
           run_once minio-init
           docker compose ps
