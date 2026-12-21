@@ -194,7 +194,7 @@ jobs:
       - name: Scénario PITR (échoue si pgBackRest ou PostgreSQL 18 manquent)
         env:
           NEXORA_RUN_BACKUP_SCENARIO: "1"
-          SCENARIO_DIR: ${{ runner.temp }}/nexora-scenario
+          SCENARIO_DIR: /tmp/nexora-scenario
           PGBIN: /usr/lib/postgresql/18/bin
         run: |
           set -o pipefail
@@ -372,7 +372,14 @@ jobs:
       - name: Tests dans le profil « test » (conteneur éphémère avec superutilisateur)
         # Exclusions explicites, couvertes par d'autres jobs : PgBouncer (job backend-tests), sauvegarde (job pitr).
         # La série MinIO (17) est exécutée ici contre le MinIO réel de la pile. Un test ignoré fait échouer ce job (-rfE).
-        run: docker compose --profile test run --rm tests pytest -q -rfE -m "not pgbouncer and not backup"
+        run: |
+          set -o pipefail
+          docker compose --profile test run --rm tests pytest -q -rfE -m "not pgbouncer and not backup" 2>&1 | tee "$RUNNER_TEMP/stack-tests.txt"
+      - name: Tests en échec (annotations lisibles dans l'interface)
+        if: failure()
+        run: |
+          grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/stack-tests.txt" | head -n 30 | while IFS= read -r line; do echo "::error title=Test en échec (pile)::$line"; done
+          tail -n 25 "$RUNNER_TEMP/stack-tests.txt" | while IFS= read -r line; do echo "::error title=Fin de la sortie pytest::$line"; done
       - name: Arrêt et journaux
         if: always()
         run: docker compose logs --no-color > "$RUNNER_TEMP/compose.log" 2>&1 || true
