@@ -57,6 +57,13 @@ docker compose -p nexora-business ps
 
 Attendez que `db` soit `healthy` (1 à 3 minutes au premier lancement, téléchargement des images).
 
+**Ordre impératif.** Démarrez `backup` juste après `db`, avant toute migration : pgBackRest doit avoir créé son dépôt (stanza)
+avant la première écriture de journal. Sans ce dépôt, l'archivage WAL de `db` échoue et PostgreSQL entre en récupération.
+
+```powershell
+docker compose -p nexora-business up -d --wait backup
+docker compose -p nexora-business exec -T -u postgres backup pgbackrest --stanza=nexora check
+```n
 **MinIO est compilé localement** à partir du tag publié `RELEASE.2025-10-15T17-29-55Z` (commit vérifié pendant la
 construction), car les images officielles ne sont plus publiées. Le premier `--build` prend plusieurs minutes et demande
 de la mémoire : fermez les applications lourdes. Détails et risques : [stockage-audit-minio.md](stockage-audit-minio.md).
@@ -162,7 +169,7 @@ avec un code de secours.
 ## 10. Sauvegardes et restauration
 
 ```powershell
-docker compose -p nexora-business up -d backup
+# (le service backup est déjà démarré depuis l'étape 2)
 docker compose -p nexora-business exec -u postgres db pgbackrest --stanza=nexora info
 ```
 
