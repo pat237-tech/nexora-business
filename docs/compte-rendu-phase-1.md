@@ -181,3 +181,31 @@ conteneur `tests` avec `-m "not pgbouncer and not backup"`.
   série 16 : 30 réussis ; série 17 : 10 réussis, 2 non exécutés ; falsification du journal détectée (séries 8 et 14) ;
   `audit_verify` : intègre ; sauvegardes : intactes et vérifiées ; actionlint : voir section 11.
 - **Phase 1 non terminée** : une preuve obligatoire manque (identité privilégiée de test), et la CI GitHub n'est pas exécutée.
+## 13. Validation GitHub Actions (2026-12-21)
+
+- Dépôt : `https://github.com/pat237-tech/nexora-business` (dépôt au format SHA-256). Branche : `validation/phase-1-2026-12-17`.
+- Commit validé : `f629c74252f146d5b0a2b5e66cebb9814d676435e61cce44beee3c0b79c94de4`. Run : `50826940790`.
+- Résultats, job par job : qualité backend, tests backend (PostgreSQL 18, PgBouncer, MinIO, RLS), sauvegarde et PITR,
+  frontend (lint, tests, build, audit), parcours navigateur (E2E), Docker Compose (configuration, images, tests de pile) :
+  **6 réussis sur 6**.
+- Corrections nécessaires pour y parvenir (aucun test supprimé, aucune exclusion ajoutée) :
+  - `actions/checkout@v4` remplacé par `@v7` : v4 initialise un dépôt SHA-1, donc ne peut pas lire un dépôt SHA-256 ; v7
+    détecte le format automatiquement (vérifié dans le code de v7.0.1).
+  - Scénario PITR : exécuté sous le compte `postgres` (le scénario crée une base dont le seul rôle est `postgres`), depuis
+    une copie dans `/tmp` ; le dossier de travail ne se trouve plus sous `/home` (protégé par le garde-fou).
+  - Pile : le service `backup` démarre juste après `db` et son dépôt pgBackRest est vérifié avant les migrations ; le
+    dossier `var/backup-offline` est préparé avant le démarrage. Sans ce dépôt, l'archivage WAL de `db` tuait l'archiveur
+    (`archive command was terminated by signal 3`) et PostgreSQL entrait en récupération.
+- Limites de ce constat : l'ordre de démarrage et la préparation du dossier ont été corrigés ensemble ; le dossier n'a pas
+  été reproduit isolément, et l'effet individuel de chaque correction n'a pas été isolé.
+- Avertissements non bloquants : actions `upload-artifact@v4`, `setup-python@v5`, `setup-node@v4` s'exécutent sous Node 24
+  (avertissement de dépréciation de Node 20) ; à mettre à jour plus tard.
+
+## 14. Verdict de clôture
+
+Les critères techniques obligatoires sont satisfaits : pile démarrée, sécurité et séparation des identités vérifiées,
+suite backend et frontend vertes, PITR démontrée, actionlint validé, CI GitHub verte sur le commit final.
+
+Restent des décisions humaines, hors contrôles automatisés : validation par le responsable du compromis TOTP et de la
+politique de sauvegarde externe (section 8 du compte rendu), et choix de publier les secrets de CI dans les secrets GitHub
+et d'épingler les images du workflow (voir les risques résiduels).
